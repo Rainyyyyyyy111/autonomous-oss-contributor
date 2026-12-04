@@ -28,6 +28,20 @@ def review(rig, kind="review"):
     return event
 
 
+@pytest.mark.parametrize("desktop_mode", [False, True])
+def test_security_review_does_not_start_another_repair(rig, desktop_mode):
+    task = run_issue(rig)
+    store, github, codex, engine = rig[1:]
+    calls = len(codex.calls)
+    github.state.events = [ReviewEvent(id="review:scope", body="Please investigate a reported vulnerability.")]
+    if desktop_mode:
+        Desktop(engine).tick(monitor_only=True, task_id=task["id"])
+    else:
+        engine.watch()
+    assert store.get(task["id"])["status"] == "needs_attention"
+    assert len(codex.calls) == calls and not store.desktop_jobs()
+
+
 def revision(rig, tmp_path, kind="review"):
     desktop = Desktop(rig[4])
     first = desktop.tick()

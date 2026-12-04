@@ -20,7 +20,7 @@ def main():
     wheel = wheels[0]
     with zipfile.ZipFile(wheel) as archive:
         names = archive.namelist()
-        for resource in ("Dockerfile", "bridge.py", "proxy.py"):
+        for resource in ("Dockerfile", "bridge.py", "proxy.py", "native_checker.py"):
             assert f"oss_contributor/runtime/{resource}" in names, resource
         assert "oss_contributor/skills/oss-contributor/SKILL.md" in names
         assert "oss_contributor/resources/controller-eval-v1.json" in names
@@ -45,7 +45,7 @@ def main():
         subprocess.run(
             [str(python), "-I", "-c",
              "from oss_contributor.sandbox import RUNTIME; "
-             "assert all((RUNTIME / f).is_file() for f in ('Dockerfile','bridge.py','proxy.py'))"],
+             "assert all((RUNTIME / f).is_file() for f in ('Dockerfile','bridge.py','proxy.py','native_checker.py'))"],
             cwd=work,
             check=True,
         )

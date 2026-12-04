@@ -1,13 +1,33 @@
 import json
 import time
+from urllib.parse import parse_qs, urlsplit
 
 import pytest
 
 import oss_contributor.github as github_module
-from oss_contributor.config import ReviewByMerge
+from oss_contributor.config import Discovery, ReviewByMerge
 from oss_contributor.github import GitHub
 from oss_contributor.models import CommandResult
 from oss_contributor.process import ContributorError, RateLimited
+
+
+def test_discovery_searches_all_repair_languages_with_one_shared_limit(monkeypatch):
+    github = GitHub()
+    queries = []
+
+    def search(endpoint):
+        queries.append(parse_qs(urlsplit(endpoint).query))
+        return {"items": []}
+
+    monkeypatch.setattr(github, "api", search)
+    assert github.discover(Discovery(max_repositories=7)) == []
+    query, = queries
+    terms = query["q"][0].split()
+    assert {term for term in terms if term.startswith("language:")} == {
+        "language:Python", "language:JavaScript", "language:C", "language:C++", "language:Rust",
+    }
+    assert {"archived:false", "is:public", "fork:false", "stars:>=500"} <= set(terms)
+    assert query["per_page"] == ["7"]
 
 
 def test_api_uses_argument_arrays_and_stdin_for_mutations(monkeypatch):

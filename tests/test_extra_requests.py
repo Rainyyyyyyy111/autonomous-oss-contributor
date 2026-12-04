@@ -238,6 +238,7 @@ def test_retained_safe_read_retry_preserves_scope_budget_and_validation(rig, tmp
     assert store.desktop_job(recovered["ticket"])["data"]["retry_policy"]["attempt_timeout_seconds"] == 12
     bundle = json.loads(Path(recovered["job_path"]).read_text())
     assert bundle["data"]["retained_handoff"]["changes"] == artifact.changes
+    assert "native_regression_paths" not in bundle["data"]
     new_ticket = recovered["ticket"]
     desktop.attach(new_ticket, "recovery-native-thread")
     monitored_read(desktop, recovered)
@@ -275,6 +276,7 @@ def test_archive_startup_retry_requires_unopened_workspace(rig, tmp_path, opened
     ticket = action["ticket"]
     desktop.attach(ticket, "earlier-thread")
     job = store.desktop_job(ticket)
+    del job["data"]["native_regression_paths"]  # A ticket issued before native regression support.
     empty = fingerprint({})
     workspaces = [empty, fingerprint({"calc.py": "pass"})] if opened_workspace else [empty]
     job["data"]["tool_activity"] = ToolState(
@@ -295,6 +297,8 @@ def test_archive_startup_retry_requires_unopened_workspace(rig, tmp_path, opened
     assert result["action"] == "dispatch"
     new_job = store.desktop_job(result["ticket"])
     assert new_job["data"]["safe_read_retry_of"] == ticket
+    assert "native_regression_paths" not in new_job["data"]
+    assert new_job["data"]["javascript_regression_path"] == job["data"]["javascript_regression_path"]
     assert "retained_handoff" not in new_job["data"]
     assert new_job["data"]["base_sha"] == job["data"]["base_sha"]
     assert desktop.extra_request(request_id)["attempts"] == 2

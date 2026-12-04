@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Support bounded functional repairs in C, C++ and Rust, with a pinned native regression and offline compiler verification in both schedulers. See [Workflow v0.29](docs/workflows/v0.29/README.md).
+
 - Run checkout and uv setup on Node.js 24 across all CI jobs. See [CHG-20261204-005](docs/workflows/changes/2026-12-04-005-actions-runtime.md).
 
 - Publish the complete v0.28 source snapshot with one public configuration template, atomic first-time setup and installed-wheel checks. See [CHG-20261204-003](docs/workflows/changes/2026-12-04-003-configuration.md).

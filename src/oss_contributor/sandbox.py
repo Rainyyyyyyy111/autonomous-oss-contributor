@@ -21,8 +21,17 @@ from .errors import (
     PermissionDenied,
 )
 from .models import CommandResult
+from .native_paths import native_languages
 from .process import ContributorError, run_command
-from .safety import BINARY_PREFIX, MAX_ARCHIVE, PROTECTED, SOURCE_SUFFIXES, is_test, safe_path
+from .safety import (
+    BINARY_PREFIX,
+    MAX_ARCHIVE,
+    PROTECTED,
+    SOURCE_SUFFIXES,
+    check_native_source,
+    is_test,
+    safe_path,
+)
 
 RUNTIME = Path(__file__).parent / "runtime"
 COMMAND_TIMEOUT_SECONDS = 120
@@ -271,7 +280,7 @@ class DockerSandbox:
         if (
             not argv
             or len(argv) > 100
-            or not re.fullmatch(r"[A-Za-z0-9_/.-]+", argv[0])
+            or not re.fullmatch(r"[A-Za-z0-9_/+.-]+", argv[0])
             or any("\x00" in arg or len(arg) > 10_000 for arg in argv)
         ):
             raise InvalidArguments("invalid container command")
@@ -344,10 +353,12 @@ class DockerSandbox:
                 safe_path(path)
                 if PROTECTED.search(path) or is_test(path) or not path.endswith(SOURCE_SUFFIXES):
                     raise PermissionDenied(
-                        "agent may only edit Python or JavaScript source"
+                        "agent may only edit supported production source files"
                     )
                 if content is not None and not isinstance(content, str):
                     raise InvalidArguments("invalid content")
+                if native_languages(path):
+                    check_native_source(path, self.files, content)
             return self.apply(changes)
         if name in {"repo_list", "repo_read", "repo_search", "sandbox_exec", "repo_apply"}:
             raise InvalidArguments("invalid arguments for repository tool")

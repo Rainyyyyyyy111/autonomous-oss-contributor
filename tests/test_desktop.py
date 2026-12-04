@@ -466,6 +466,7 @@ def test_feedback_revision_uses_new_ticket_and_preserves_previous_head(rig, tmp_
     assert revision["ticket"] != first["ticket"]
     assert rig[1].usage()["attempts"] == 1
     assert rig[1].desktop_job(revision["ticket"])["data"]["previous_head"] == previous
+    assert "native_regression_paths" not in rig[1].desktop_job(revision["ticket"])["data"]
     original = rig[2].publish
     heads = []
 
@@ -761,6 +762,7 @@ def test_retry_settled_daily_repair_with_pinned_fixture(rig, tmp_path, alter_fix
     assert job["data"]["base_sha"] == github.sha
     assert job["data"]["corrected_regression"] == REGRESSION
     assert "javascript_regression_path" not in job["data"]
+    assert "native_regression_paths" not in job["data"]
     assert store.usage()["attempts"] == 2
     assert store.desktop_job(first["ticket"])["state"] == "failed"
     revised = REGRESSION + "\n# modified\n" if alter_fixture else REGRESSION

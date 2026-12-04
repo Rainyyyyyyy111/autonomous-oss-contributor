@@ -75,3 +75,17 @@ max_pages = 10
 # checks = [["python", "-m", "ruff", "check", "."]]
 # contribution_policy_reviewed = true
 # cla_completed = false
+
+# C or C++ with CMake and CTest: replace the example install/tests/checks above.
+# install = []
+# checks = []
+# tests = [
+#   ["cmake", "-S", ".", "-B", "/opt/venv/cmake-build"],
+#   ["cmake", "--build", "/opt/venv/cmake-build"],
+#   ["ctest", "--test-dir", "/opt/venv/cmake-build", "--output-on-failure", "--no-tests=error"],
+# ]
+#
+# Rust with Cargo.lock and offline dependencies: replace the example install/tests/checks above.
+# install = []
+# checks = []
+# tests = [["cargo", "test", "--locked", "--offline"]]

@@ -25,8 +25,18 @@ from .models import (
     Repair,
     ValidationReport,
 )
+from .native import (
+    NATIVE_RUNNER,
+    NATIVE_TEST_FORMAT,
+    RUNNER_PREFIX,
+    bound_native_argv,
+    check_native_report,
+    native_regression_argv,
+)
+from .native_paths import native_regression_language
 from .preflight import maintainer_reason, requested_branch, scope_reason
 from .process import ContributorError, PublicationConflict, QuotaExhausted, RateLimited
+from .regression_paths import new_regression_paths
 from .retries import RetryBudget
 from .reviewed_revision import sha256
 from .safety import (
@@ -35,6 +45,7 @@ from .safety import (
     check_regression,
     eligibility,
     embedded_test,
+    security_repair_text,
     validate_changes,
 )
 from .sandbox import DockerSandbox
@@ -66,6 +77,8 @@ def merged(base: dict[str, str], changes: dict[str, str | None]) -> dict[str, st
 
 
 def regression_argv(path: str, *additional: str) -> list[str]:
+    if native_regression_language(path):
+        return native_regression_argv(path)
     if path.endswith(JAVASCRIPT_SUFFIXES):
         return javascript_regression_argv(path)
     return [
@@ -110,6 +123,9 @@ def check_junit(sandbox, expect_failure: bool):
 
 
 def check_regression_result(sandbox, result: CommandResult, *, expect_failure: bool):
+    if result.argv[:4] == RUNNER_PREFIX:
+        check_native_report(result, expect_failure=expect_failure)
+        return
     if result.argv[0] == "node":
         check_javascript_report(result, expect_failure=expect_failure)
         return
@@ -309,7 +325,10 @@ class Engine:
             nodes = [f"{test_path}::{expectation_edit.class_name}::{name}" for name in regression_placement.methods]
         else:
             test_path, red_test, nodes = path, final[path], [path]
-        argv = regression_argv(*nodes)
+        if native_regression_language(path):
+            argv = bound_native_argv(path, red_test, base, accepted)
+        else:
+            argv = regression_argv(*nodes)
         report = ValidationReport(base_sha=sha, files=list(accepted), added=added, removed=removed)
         try:
             with self.sandbox(repo, base, deadline) as clean:
@@ -376,6 +395,8 @@ class Engine:
         }
         if path.endswith(JAVASCRIPT_SUFFIXES):
             inputs["node_reporter"] = sha256(NODE_REPORTER)
+        if native_regression_language(path):
+            inputs["native_runner"] = sha256(NATIVE_RUNNER)
         if expectation_edit:
             inputs["test_expectation_edit"] = expectation_edit.model_dump()
         if regression_placement:
@@ -444,6 +465,8 @@ class Engine:
             return
         self.ensure_unpaused()
         revision = revision_events is not None
+        if self.review_outside_scope(task_id, revision_events):
+            return
         if not revision:
             if not self.selector.evaluate(task)["ready"]:
                 return
@@ -474,10 +497,8 @@ class Engine:
         report = None
         try:
             base = self.github.snapshot(name, sha)
-            path = (
-                task["data"]["regression_path"]
-                if revision else f"tests/test_oss_regression_{number}.py"
-            )
+            destinations = new_regression_paths(number)
+            path = task["data"]["regression_path"] if revision else destinations["python"]
             if revision and path in base:
                 raise ContributorError("reserved regression path already exists upstream")
             with self.sandbox(repo, base, min(deadline, self.worker_deadline or deadline)) as worker:
@@ -530,9 +551,10 @@ class Engine:
                     regression = self.model(
                         Regression,
                         f"Produce one NEW regression. Use pytest at {path} for Python, "
-                        f"or set language=javascript and use node:test and node:assert at {path[:-3]}.test.cjs. "
-                        "It must load and test real project source, "
-                        "contain meaningful assertions and fail with AssertionError on the original code. "
+                        f"or use node:test and node:assert at {destinations['javascript']} for JavaScript. "
+                        f"Choose the matching language and destination from {destinations}. "
+                        f"For C, C++ and Rust use this format. {NATIVE_TEST_FORMAT}\n"
+                        "The assertion must fail on the original code. "
                         "Preserve source, environment, harness and configuration.\n"
                         + learning_context + "\n"
                         + json.dumps(
@@ -542,8 +564,7 @@ class Engine:
                         worker,
                         deadline,
                     )
-                    if regression.language == "javascript":
-                        path = path[:-3] + ".test.cjs"
+                    path = destinations[regression.language]
                     if path in base:
                         raise ContributorError("reserved regression path already exists upstream")
                     check_regression(regression.content, path=path)
@@ -555,7 +576,8 @@ class Engine:
                 feedback = [event.model_dump() for event in revision_events or []]
                 repair = self.model(
                     Repair,
-                    "Fix only this small bug in Python or JavaScript source. Preserve tests and configuration. "
+                    "Fix only this small functional bug in source covered by the selected regression. "
+                    "Preserve tests and configuration. "
                     "Use repo_apply to edit and sandbox_exec to investigate in the offline container. "
                     "Write a concise factual summary (one or two sentences) and root cause (one sentence); "
                     "keep command logs and process assurances out of these fields. "
@@ -994,6 +1016,12 @@ class Engine:
                 # Preserve publication intent so a transient failure can reconcile next time.
                 self.store.update(task["id"], reason=str(exc),
                                   next_reconcile=time.time() + min(3600, 600 * 2 ** min(attempts, 3)))
+
+    def review_outside_scope(self, task_id: int, events: list | None) -> bool:
+        if any(security_repair_text(event.body) for event in events or ()):
+            self.store.update(task_id, "needs_attention", reason="review requests work outside the functional repair scope")
+            return True
+        return False
 
     def watch(self):
         scope = json.loads(self.store.meta("desktop_scope", '{"mode":"autopilot","targets":[]}'))

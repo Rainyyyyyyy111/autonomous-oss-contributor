@@ -41,6 +41,7 @@ The standalone `run` CLI uses this optional adapter. The primary desktop autopil
 
 1. Install the unchanged upstream and pass configured baseline tests/checks.
 2. Add one regression file. Python uses pytest and JUnit. JavaScript uses `node:test` and structured test events from a controller-supplied reporter. Require an assertion failure on original source and reject collection errors, skips and empty runs.
+   For C, C++ and Rust, compile the checked-in assertion and a controller-generated comparison against the directly referenced production file. The comparison must return normally on both versions. The standalone assertion must agree with the comparison and the configured full offline suite must pass before publication.
 3. Preserve that regression while repairing source. The controller checks the syntax of changed JavaScript files and protects existing tests, configuration and dependencies.
 4. In a new container, repeat installation/baseline, original regression failure, fixed regression success, and every configured full test/check command. Reject unexpected file mutation.
 5. Apply file/line limits and fresh publication evidence. Only the controller's actual report permits publication.

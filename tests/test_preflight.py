@@ -52,6 +52,11 @@ def test_obvious_non_source_deliverables(title):
         "Please edit gui/renderer.spec.mjs.",
         "This requires changing vite.config.mjs.",
         "Update .github/workflows/tests.yml.",
+        "Please edit src/CalcTest.cpp.",
+        "This requires changing Cargo.toml.",
+        "Please edit tools/build.rs.",
+        "Please update cmake/check.c.",
+        "Update BUILD.",
     ],
 )
 def test_explicit_required_edits_follow_patch_scope(body):
@@ -59,9 +64,35 @@ def test_explicit_required_edits_follow_patch_scope(body):
     assert "file outside" in scope_reason(issue)
 
 
-def test_javascript_source_allowed_in_preflight():
-    issue = Issue(repo="o/r", number=1, title="Wrong order", body="Update gui/results.js.")
+@pytest.mark.parametrize("source", ["gui/results.js", "src/results.c", "include/results.hpp", "src/results.rs"])
+def test_editable_source_allowed_in_preflight(source):
+    issue = Issue(repo="o/r", number=1, title="Wrong order", body=f"Update {source}.")
     assert scope_reason(issue) is None
+
+
+@pytest.mark.parametrize(("field", "value"), [
+    ("title", "Request to reproduce a vulnerability"), ("body", "The report concerns memory corruption."),
+    ("labels", ["type: security", "bug"]), ("labels", ["area/unsafe"]),
+    ("comments", [{"body": "Investigate unsafe Rust code.", "authorAssociation": "COLLABORATOR"}]),
+    ("title", "调查已报告的漏洞"),
+])
+def test_security_work_blocked_at_intake(rig, field, value):
+    from oss_contributor.safety import eligibility
+
+    issue = rig[2].issue_value.model_copy(update={field: value})
+    assert "security" in scope_reason(issue)
+    assert "security" in eligibility(issue, rig[0].repositories[0])
+
+
+def test_ordinary_bounds_errors_with_security_policy_acknowledgement_remain_eligible(rig):
+    from oss_contributor.safety import eligibility
+
+    issue = rig[2].issue_value
+    issue.title = "Python range is out of bounds when sorting an empty date column"
+    issue.body = ("I have read the security policy. We currently mark the fallback as unsafe for sorting; "
+                  "the actual result is an IndexError. Expected an empty sequence.")
+    assert scope_reason(issue) is None
+    assert eligibility(issue, rig[0].repositories[0]) is None
 
 
 def test_reproducer_mentions_and_quoted_directions_are_not_requests(rig):
@@ -79,12 +110,14 @@ def test_reproducer_mentions_and_quoted_directions_are_not_requests(rig):
 
 
 @pytest.mark.parametrize("native", [True, False])
-@pytest.mark.parametrize("case", ["scope", "declined", "unnamed", "conflict", "history", "missing"])
+@pytest.mark.parametrize("case", ["scope", "security", "declined", "unnamed", "conflict", "history", "missing"])
 def test_rejections_cost_no_attempt_job_or_model_time(rig, native, case):
     _, store, gh, codex, engine = rig
     issue = gh.issue_value
     if case == "scope":
         issue.body += "\nThe fix requires changing setup.py."
+    if case == "security":
+        issue.labels = ["bug", "security"]
     if case == "declined":
         issue.comments = [note("This is working as intended.")]
     if case == "unnamed":

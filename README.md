@@ -1,8 +1,8 @@
 # Autonomous OSS Contributor
 
-[中文说明](README.zh-CN.md) · [Workflow v0.28 & change archive](docs/workflows/README.md) · [Architecture](docs/architecture.md) · [Desktop workflow](docs/desktop-workflow.md) · [Contributing](CONTRIBUTING.md)
+[中文说明](README.zh-CN.md) · [Workflow v0.29 & change archive](docs/workflows/README.md) · [Architecture](docs/architecture.md) · [Desktop workflow](docs/desktop-workflow.md) · [Contributing](CONTRIBUTING.md)
 
-Configure once. The agent selects suitable Python and JavaScript bugs in your allowlist, starts a fresh Codex chat for each repair, independently verifies patches in Docker, submits PRs, and follows CI and reviews within your budgets.
+Configure once. The agent selects bounded functional bugs in allowlisted Python, JavaScript, C, C++, and Rust projects, starts a fresh Codex chat for each repair, independently verifies patches in Docker, submits PRs, and follows CI and reviews within your budgets.
 
 **Experimental Alpha — `0.3.0a1`.** Native Codex App chat coordination is the primary path: an installable skill + heartbeat drive a durable Python controller with job leases, confirmed termination, persisted execution scope, restart recovery, strict handoffs and automatic verification/publication. Three real upstream PRs previously used desktop repair chats with independent coordinating review. The packaged scheduler has fixture/adapter and Docker coverage; unattended longevity and a real remote-CI revision round remain unverified. See [validation scope](docs/validation.md).
 
@@ -48,7 +48,7 @@ Old-head reviews are historical evidence, never actionable current-head feedback
 
 ```mermaid
 flowchart LR
-    A[Discover Python projects] --> B[Allowlist and issue evidence]
+    A[Discover supported projects] --> B[Allowlist and issue evidence]
     B --> C[Passing original baseline]
     C --> D[Regression fails on original source]
     D --> E[Codex repairs source in Docker]
@@ -72,7 +72,7 @@ These checks reduce mistakes; they are not a proof that generated code is correc
 
 ## Install and inspect
 
-Prerequisites: macOS or Linux, Python **3.12+**, [uv](https://docs.astral.sh/uv/), authenticated [GitHub CLI](https://cli.github.com/), running Docker, and Codex App with native chat/heartbeat tools for the primary desktop path. **Codex CLI `0.140.0`** is needed only for the optional standalone adapter. The default runner includes Python 3.12 and Node.js 22. Never send credentials into target containers.
+Prerequisites: macOS or Linux, Python **3.12+**, [uv](https://docs.astral.sh/uv/), authenticated [GitHub CLI](https://cli.github.com/), running Docker, and Codex App with native chat/heartbeat tools for the primary desktop path. **Codex CLI `0.140.0`** is needed only for the optional standalone adapter. The default runner includes Python 3.12, Node.js 22, GCC, G++, CMake, rustc and Cargo. Never send credentials into target containers.
 
 ```sh
 git clone https://github.com/Rainyyyyyyy111/autonomous-oss-contributor.git
@@ -114,6 +114,8 @@ Install dependencies through PyPI only. Projects requiring apt, private indexes,
 
 JavaScript repairs cover `.js`, `.mjs`, and `.cjs` source. Set repository test commands to run the relevant offline suites, such as `tests = [["node", "--test"]]` with `install = []` for a Node-only project using built-in modules. Projects with npm dependencies need a reviewed image or offline workspace that already supplies them. Rebuild an existing managed runner with `oss-contributor doctor --desktop --build-runner`.
 
+C, C++ and Rust repairs currently cover functions that accept integer or boolean literals and whose result can be checked against a literal or as a predicate. The regression directly includes an existing changed project file or imports it as a Rust module. Configure the repository’s full offline build and tests as well. For a Rust crate with a checked-in lockfile and locally available dependencies, set `install = []` and `tests = [["cargo", "test", "--locked", "--offline"]]`. For CMake, configure and build outside the source tree, then run CTest. The [public template](config.example.toml) contains both examples.
+
 ## Start automatic contribution
 
 After that one-time setup, ask the Codex App:
@@ -147,7 +149,7 @@ A managed skill upgrade preserves its configured path and extra operator files, 
 
 | Default | Value |
 | --- | --- |
-| Discovery | Hourly, Python, ≥500 stars, pushed in the last 30 days, ≤50 repositories |
+| Discovery | Hourly, Python / JavaScript / C / C++ / Rust, ≥500 stars, pushed in the last 30 days, ≤50 repositories |
 | Issue scans | Up to 10 open `bug`-labelled issues per allowlisted repository |
 | Work | Serial; 3 issue attempts / day; 1 new PR / day |
 | In-flight contributions | Daily work defaults to 3 globally. Daily and extra requests share `limits.open_prs_per_repo`, which defaults to 1. |
@@ -192,7 +194,7 @@ uv run python scripts/smoke_wheel.py
 # Real container isolation, network boundary and red/green verification:
 uv run oss-contributor init --config /tmp/oss-contributor-dev.toml
 uv run oss-contributor doctor --desktop --config /tmp/oss-contributor-dev.toml --build-runner
-OSS_TEST_DOCKER=1 uv run pytest tests/test_docker.py -q
+OSS_TEST_DOCKER=1 uv run pytest -m docker -q
 ```
 
 Runner building only: `docker build -t oss-contributor-runner:0.1 src/oss_contributor/runtime` (does not require GitHub or Codex login). An optional live Codex test consumes account usage and uses fake GitHub writes; it is not part of CI. See [CONTRIBUTING.md](CONTRIBUTING.md).

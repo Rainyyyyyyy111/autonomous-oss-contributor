@@ -7,11 +7,15 @@ import io
 import re
 import tarfile
 import textwrap
+import tomllib
 from pathlib import PurePosixPath
+from posixpath import normpath
 
 from .config import Limits, RegressionPlacement, Repository, TestExpectationEdit
 from .errors import PermissionDenied, ValidationFailure
 from .models import Issue
+from .native import check_native_regression
+from .native_paths import NATIVE_SUFFIXES, native_languages, native_regression_language
 from .process import ContributorError
 
 MAX_FILE = 4 * 1024 * 1024
@@ -19,7 +23,7 @@ MAX_ARCHIVE = 40_000_000
 BINARY_PREFIX = "\x00base64:"
 FORMAT_SKIP = "  # fmt: skip"
 JAVASCRIPT_SUFFIXES = (".js", ".mjs", ".cjs")
-SOURCE_SUFFIXES = (".py", *JAVASCRIPT_SUFFIXES)
+SOURCE_SUFFIXES = (".py", *JAVASCRIPT_SUFFIXES, *NATIVE_SUFFIXES)
 IGNORED_DIRS = {
     ".git",
     ".venv",
@@ -39,7 +43,9 @@ PROTECTED = re.compile(
     r"\.env[^/]*|credentials[^/]*|secrets?[^/]*|AGENTS\.md|CLAUDE\.md|"
     r"pyproject\.toml|setup\.(py|cfg)|tox\.ini|pytest\.ini|conftest\.py|"
     r"requirements[^/]*|[^/]*lock[^/]*|Dockerfile[^/]*|Makefile|\.pre-commit-config\.yaml|"
-    r"package\.json|\.[^/]+rc\.(?:js|mjs|cjs)|[^/]+[.-]config\.(?:js|mjs|cjs))(/|$)",
+    r"package\.json|\.[^/]+rc\.(?:js|mjs|cjs)|[^/]+[.-]config\.(?:js|mjs|cjs)|"
+    r"Cargo\.toml|build\.rs|\.cargo|cmake|CMakeFiles|CMakeLists\.txt|[^/]+\.cmake|meson\.(?:build|options)|"
+    r"BUILD(?:\.bazel)?|WORKSPACE(?:\.bazel)?)(/|$)",
     re.I,
 )
 STOP = re.compile(
@@ -56,6 +62,39 @@ CLAIM = re.compile(
 )
 CLAIM_CONFLICT = "a public comment indicates someone may be working on the issue"
 MAINTAINERS = {"OWNER", "MEMBER", "COLLABORATOR"}
+SECURITY_REPAIR = re.compile(
+    r"\b(?:exploit(?:s|ed|ing|ation|able|ability)?|vulnerabilit(?:y|ies)|vulnerable|"
+    r"security[ -](?:issues?|bug|flaw|advisory|testing|patch|regression|audit|risk)|"
+    r"unsafe\s+(?:blocks?|code|Rust|fn|trait|impl|extern|pointer|FFI)|"
+    r"unsound(?:ness)?|CVE(?:-\d+)?|GHSA(?:-[\w-]+)?|CWE-\d+|RCE|XSS|CSRF|SSRF|"
+    r"ASan|UBSan|AddressSanitizer|UndefinedBehaviorSanitizer|"
+    r"(?:heap|stack|buffer)[ -](?:over(?:flow|read|write|run)|under(?:flow|read|write|run)|corruption)|"
+    r"(?:out[ -]of[ -]bounds|OOB)[ -](?:read|write)|use[ -]after[ -]free|double[ -]free|dangling[ -]pointer|"
+    r"(?:invalid|null)[ -]pointer[ -]dereference|seg(?:mentation[ -]fault|fault)|"
+    r"undefined[ -]behaviou?r|memory[ -](?:corruption|disclosure|safety)|"
+    r"(?:remote[ -])?code[ -]execution|privilege[ -]escalation|sandbox[ -]escape|"
+    r"auth(?:entication|ori[sz]ation)?[ -]bypass|denial[ -]of[ -]service|sql[ -]injection|path[ -]traversal|"
+    r"penetration[ -]test(?:ing)?|shellcode|malware)\b|\bunsafe\s*\{|"
+    r"漏洞|攻击载荷|缓冲[区區][溢越]出|内存(?:越界|破坏|安全)|記憶體(?:越界|破壞|安全)|"
+    r"越[权權]|提[权權]|[远遠]程代[码碼][执執]行|安全(?:缺陷|问题|問題|公告)",
+    re.I,
+)
+SECURITY_LABEL = re.compile(r"(?:(?:type|kind|area|topic)\s*[:/\-]\s*)?(?:security|unsafe|memory[ -]safety)", re.I)
+
+
+def security_repair_text(text: str) -> bool:
+    """Exclude security reports and memory-safety work from autonomous repairs."""
+    return bool(SECURITY_REPAIR.search(text))
+
+
+def security_repair_reason(issue: Issue) -> str | None:
+    flagged_label = any(SECURITY_LABEL.fullmatch(label.strip()) for label in issue.labels)
+    texts = (issue.title, issue.body, *issue.labels, *(c.get("body") or "" for c in issue.comments))
+    if flagged_label or any(security_repair_text(text) for text in texts):
+        return "security or memory-safety work is outside ordinary source repairs"
+    return None
+
+
 BAN = re.compile(
     r"\b(no|not|don't|do not|prohibit\w*|ban\w*|reject\w*)\b[^.\n]{0,100}"
     r"\b(ai|llm|automat\w*|bots?)\b|"
@@ -152,6 +191,8 @@ def eligibility(issue: Issue, repo: Repository) -> str | None:
         return "; ".join(issue.conflicts)
     if not repo.contribution_policy_reviewed:
         return "repository contribution policy needs one-time local review"
+    if reason := security_repair_reason(issue):
+        return reason
     if restricts_automated_contributions(issue.policy):
         return "repository policy restricts AI/automated contributions"
     if (
@@ -186,6 +227,13 @@ def is_test(path: str) -> bool:
         any(p in {"test", "tests", "testing", "__tests__", "__mocks__", "__snapshots__"} for p in parts)
         or name.startswith("test_")
         or name.endswith("_test.py")
+        or (native_languages(path) and (
+            any(p.lower() in {"test", "tests", "testing", "unittest", "unittests", "gtest", "fixtures",
+                              "testdata", "spec", "specs", "benches", "fuzz"} for p in parts[:-1])
+            or bool(re.search(r"(?:^|[_\-.])(?:tests?|specs?|unittests?)(?:$|[_\-.])",
+                              PurePosixPath(name).stem, re.I))
+            or bool(re.search(r"(?:Tests?|Specs?)$|^(?:test|Test)[A-Z]", PurePosixPath(name).stem))
+        ))
         or (name.endswith(JAVASCRIPT_SUFFIXES) and (
             any(p in {"spec", "specs", "e2e"} for p in parts[:-1])
             or PurePosixPath(name).stem in {"test", "setupTests", "jest.setup", "vitest.setup"}
@@ -195,7 +243,63 @@ def is_test(path: str) -> bool:
     )
 
 
+NATIVE_TEST_MARKER = re.compile(
+    r"#\s*!?\s*\[\s*(?:[\w:]+::)?(?:test|rstest|test_case|bench|ignore)\b|"
+    r"#\s*!?\s*\[\s*cfg(?:_attr)?\s*\([^\]]*?\btest\b|"
+    r"#\s*(?:if(?:n?def)?|elif)\b[^\n]*\b(?:UNIT_TESTS?|TESTING|BUILD_TESTING)\b|"
+    r"\bmod\s+tests?\b|^[ \t]*//[/!][^\n]*`{3}|"
+    r"\b(?:TEST(?:_F|_P|_CASE(?:_METHOD)?|_SUITE)?|TYPED_TEST(?:_P)?|"
+    r"TEMPLATE_TEST_CASE|SCENARIO|BOOST_(?:AUTO|FIXTURE|DATA)_TEST_\w+|START_TEST)\s*\(|"
+    r"\b(?:EXPECT|ASSERT)_[A-Z_]+\s*\(|\b(?:QTEST_\w+|MOCK_METHOD|CPPUNIT_TEST\w*)\s*\(|"
+    r"\b(?:gtest|gmock|catch2|doctest|boost/test)(?:[/.:]|\b)",
+    re.M,
+)
+NATIVE_RESTRICTED_SOURCE = re.compile(
+    r"\b(?:NDEBUG|NOLINT\w*|GTEST_SKIP|DISABLED_\w+|unsafe|no_mangle|export_name|"
+    r"link_section|global_asm|asm|__asm__|reinterpret_cast|no_sanitize\w*)\b|"
+    r"#\s*!?\s*\[\s*(?:allow|expect|deny|forbid|warn|ignore|should_panic|cfg_attr|rustfmt::skip)\b|"
+    r"#\s*(?:if\s+0\b|(?:undef|define)\s+(?:assert\w*|main)\b|"
+    r"pragma\s+(?:(?:GCC|clang)\s+diagnostic|warning\s*\(\s*disable))|"
+    r"\b(?:system|popen|fork|exec[lv]\w*|socket|ptrace|mprotect|VirtualProtect|"
+    r"malloc|calloc|realloc|free|memcpy|memmove|strcpy|strcat)\s*\(|"
+    r"\bstd\s*::\s*(?:process|net|ffi)\b",
+)
+
+
+def check_native_source(path: str, base: dict[str, str], updated: str | None) -> None:
+    """Keep native test harnesses, build hooks and restricted code outside source edits."""
+    if path.endswith(".rs"):
+        source_dirs = PurePosixPath(path).parents
+        for manifest, document in base.items():
+            if manifest != "Cargo.toml" and not manifest.endswith("/Cargo.toml"):
+                continue
+            directory = PurePosixPath(manifest).parent
+            try:
+                cargo = tomllib.loads(document)
+                targets = [cargo.get("package", {}).get("build")]
+                targets.extend(item.get("path") for kind in ("test", "bench") for item in cargo.get(kind, []))
+                procedural_macros = cargo.get("lib", {}).get("proc-macro", False)
+            except (ValueError, AttributeError, TypeError) as exc:
+                if directory in source_dirs:
+                    raise PermissionDenied("could not verify Rust build and test paths") from exc
+                continue
+            if procedural_macros and directory in source_dirs:
+                raise PermissionDenied(f"protected Cargo build-time procedural macro: {path}")
+            if any(isinstance(target, str) and normpath(directory / target) == path for target in targets):
+                raise PermissionDenied(f"protected Cargo build or test target: {path}")
+    for text in (base.get(path) or "", updated or ""):
+        if "\x00" in text:
+            raise PermissionDenied(f"binary native source is unsupported: {path}")
+        if NATIVE_TEST_MARKER.search(text):
+            raise PermissionDenied(f"source file contains native tests: {path}")
+        if NATIVE_RESTRICTED_SOURCE.search(text):
+            raise PermissionDenied(f"native suppression, unsafe code or system operation: {path}")
+
+
 def check_regression(content: str, *, path: str = "", unittest_method: bool = False):
+    if native_languages(path):
+        check_native_regression(content, path)
+        return
     if path.endswith(JAVASCRIPT_SUFFIXES):
         if not all(re.search(rf"""['"]node:{module}['"]""", content)
                    for module in ("test", "assert(?:/strict)?")):
@@ -346,6 +450,7 @@ def validate_changes(
 ) -> tuple[dict[str, str | None], int, int]:
     changes: dict[str, str | None] = {}
     added = removed = 0
+    native_regression = native_regression_language(regression_path)
     for path in sorted(base.keys() | final.keys()):
         if base.get(path) == final.get(path):
             continue
@@ -368,6 +473,12 @@ def validate_changes(
                 raise ContributorError(f"existing or unrelated test changed: {path}")
         if not path.endswith(SOURCE_SUFFIXES):
             raise ContributorError(f"unsupported source or regression file: {path}")
+        if path != regression_path:
+            languages = native_languages(path)
+            if (native_regression or languages) and native_regression not in languages:
+                raise ValidationFailure("native source and regression must use a matching language")
+            if languages:
+                check_native_source(path, base, content)
         old_lines = base.get(path, "").splitlines()
         new_lines = (content or "").splitlines()
         added_lines = []

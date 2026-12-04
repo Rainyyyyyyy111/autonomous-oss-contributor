@@ -51,7 +51,7 @@ class Assessment(StrictModel):
 class Regression(StrictModel):
     content: str
     explanation: str
-    language: Literal["python", "javascript"] = "python"
+    language: Literal["python", "javascript", "c", "cpp", "rust"] = "python"
 
 
 class Repair(StrictModel):

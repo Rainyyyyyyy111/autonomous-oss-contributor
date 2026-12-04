@@ -13,6 +13,7 @@ from .safety import (
     SOURCE_SUFFIXES,
     is_test,
     restricts_automated_contributions,
+    security_repair_reason,
 )
 
 
@@ -149,7 +150,7 @@ MAINTAINER_DECLINES = re.compile(
 REQUIRED_EDIT = re.compile(
     r"(?:^(?:please )?(?:change|edit|update|modify|add|remove)\s+|"
     r"\b(?:requires?|must|needs? to)\s+(?:(?:changes?|edits?) to|chang(?:e|ing)|edit(?:ing)?|updat(?:e|ing)|modif(?:y|ying))\s+)"
-    r"[`'\"]?((?:[\w.-]+/)*(?:[\w.-]+\.[\w-]+|Dockerfile|Makefile|LICENSE))\b",
+    r"[`'\"]?((?:[\w.-]+/)*(?:[\w.-]+\.[\w-]+|Dockerfile|Makefile|BUILD|WORKSPACE|LICENSE))\b",
     re.I,
 )
 
@@ -171,6 +172,8 @@ def maintainer_reason(issue: Issue) -> str | None:
 
 
 def scope_reason(issue: Issue) -> str | None:
+    if reason := security_repair_reason(issue):
+        return reason
     labels = {label.lower() for label in issue.labels}
     bug = bool(labels & {"bug", "type: bug", "kind/bug"})
     non_source_labels = {

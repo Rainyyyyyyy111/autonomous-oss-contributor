@@ -1,6 +1,6 @@
 # Autonomous OSS Contributor
 
-[English](README.md) · [Workflow v0.28 与变更档案](docs/workflows/README.md) · [桌面自动调度](docs/desktop-workflow.md) · [架构](docs/architecture.md) · [验证范围](docs/validation.md)
+[English](README.md) · [Workflow v0.29 与变更档案](docs/workflows/README.md) · [桌面自动调度](docs/desktop-workflow.md) · [架构](docs/architecture.md) · [验证范围](docs/validation.md)
 
 **配置一次，让 Agent 自动发现、筛选、修复、验证并提交开源贡献，持续跟进 CI 和维护者反馈。** 正常流程不用你挑 Issue、转发提示词、运行测试或点提交。
 
@@ -16,7 +16,9 @@
 
 自动筛选会先读取 Bug Issue，并用未标 Bug 标签的 Issue 补足每仓库的候选额度；`discovery.include_unlabelled = false` 可关闭补充。候选根据复现代码、预期/实际行为、错误信息和设计范围信号排序，默认给新 Issue 留出 24 小时维护者分诊时间（`min_issue_age_hours`）。搜索中有人指派的候选暂缓，下一轮刷新证据再判断。排序只决定先尝试谁，开工和发布前的完整贡献政策/归属检查、回归与独立容器复验照常执行。
 
-已授权仓库可修复 Python 与 JavaScript（`.js`、`.mjs`、`.cjs`）源码。默认镜像内置 Node.js 22，使用 `node:test` 离线执行回归。需要 npm 依赖的项目应提前在经审查的环境中准备依赖。旧默认镜像可用 `oss-contributor doctor --desktop --build-runner` 重建。
+已授权仓库支持 Python、JavaScript、C、C++ 和 Rust。后三种语言当前适合能用整数或布尔参数调用、用字面值或真假判断验证结果的函数。回归直接引用本次修改的已有源文件或头文件。控制器先独立验证原版失败、修复通过，再跑仓库配置的完整离线测试。
+
+默认镜像提供 Node.js 22、GCC、G++、CMake、rustc 和 Cargo。已有默认镜像可用 `oss-contributor doctor --desktop --build-runner` 重建。CMake 构建产物放在源码树外，Cargo 使用已锁定且离线可用的依赖。命令示例见[公开配置](config.example.toml)。
 
 预留修复名额前，控制器读取 Issue 讨论和贡献指南，筛掉明确的发版、文档、用法咨询以及必须改受保护文件的任务。它核实维护者指定的上游分支，用近期外部修复的合入分支检查默认值是否可疑。分支有歧义就记下原因，继续检查下一个候选；选定分支贯穿修复、独立验证和提交。详见 [Workflow v0.8](docs/workflows/v0.8/README.md)。
 
@@ -68,7 +70,7 @@ uv run oss-contributor desktop install-skill
 
 ## 它会自动完成什么
 
-1. 每小时发现公开、活跃的 Python 项目，并独立扫描已授权仓库；候选不等于发布权限。
+1. 每小时在五种支持语言中搜索公开、活跃的项目，共用一个候选总上限。仅对配置白名单内的仓库扫描 Issue 和派工。
 2. 筛选小型 Bug，检查复现、贡献政策、CLA、指派、认领和竞争 PR；证据不充分就跳过。
 3. 持久化任务与预算，为每次修复派发一个新的原生聊天；重启后接回原聊天，不盲目重复创建。
 4. 在 Docker 中建立通过的原始基线，证明新增回归在原代码因目标断言失败，再修复。
@@ -163,7 +165,7 @@ uv sync --locked --extra dev
 uv run ruff check src tests scripts
 uv run mypy src/oss_contributor
 uv run pytest -q
-OSS_TEST_DOCKER=1 uv run pytest tests/test_docker.py -q
+OSS_TEST_DOCKER=1 uv run pytest -m docker -q
 uv build
 uv run python scripts/smoke_wheel.py
 ```

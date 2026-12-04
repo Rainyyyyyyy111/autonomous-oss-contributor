@@ -19,6 +19,7 @@ from .errors import (
 )
 from .github import GitHub
 from .process import ContributorError
+from .regression_paths import check_ticket_native_edits, ticket_regression_paths
 from .retries import RetryPolicy, retry_read
 from .safety import MAX_FILE, PROTECTED, check_regression, embedded_test, is_test, safe_path
 from .sandbox import DockerSandbox
@@ -273,9 +274,7 @@ class WorkerTools:
                 content = arguments["content"]
                 if not isinstance(content, str) or len(content.encode()) > MAX_FILE:
                     raise InvalidArguments("invalid regression content")
-                allowed_paths = [job["regression_path"]]
-                if javascript_path := job.get("javascript_regression_path"):
-                    allowed_paths.append(javascript_path)
+                allowed_paths = ticket_regression_paths(job)
                 path = arguments.get("path", job["regression_path"])
                 if path not in allowed_paths or path in self.box.files:
                     raise PermissionDenied("regression path is not reserved for this ticket")
@@ -295,6 +294,8 @@ class WorkerTools:
                 raise InvalidArguments("invalid arguments for worker tool")
             if name not in {"repo_list", "repo_read", "repo_search", "repo_apply", "sandbox_exec"}:
                 raise PermissionDenied("tool not in native worker allowlist")
+            if name == "repo_apply" and isinstance(arguments.get("changes"), dict):
+                check_ticket_native_edits(ticket_regression_paths(self._job()["data"]), arguments["changes"])
             return self.box.tool(name, arguments, writable=True)
 
         return self._run(name, arguments, execute)

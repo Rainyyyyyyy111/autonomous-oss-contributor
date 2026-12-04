@@ -19,7 +19,7 @@ For container changes, run the real Docker suite too:
 
 ```sh
 docker build -t oss-contributor-runner:0.1 src/oss_contributor/runtime
-OSS_TEST_DOCKER=1 uv run pytest tests/test_docker.py -q
+OSS_TEST_DOCKER=1 uv run pytest -m docker -q
 ```
 
 An optional live test runs real Codex and Docker but simulates GitHub writes. It consumes the existing account's model usage and can fail when that account lacks model access:

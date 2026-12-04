@@ -37,8 +37,14 @@ from .models import (
     StrictModel,
     ValidationReport,
 )
+from .native import NATIVE_TEST_FORMAT
 from .preflight import maintainer_notes
 from .process import ContributorError, PublicationConflict, RateLimited
+from .regression_paths import (
+    check_ticket_native_edits,
+    new_regression_paths,
+    ticket_regression_paths,
+)
 from .reviewed_revision import ReviewedRevision, rebase_prior_changes, sha256
 from .safety import (
     JAVASCRIPT_SUFFIXES,
@@ -64,9 +70,12 @@ class Handoff(StrictModel):
 
 
 def handoff_regression(data: dict, changes: dict[str, str | None]) -> str:
-    if (path := data.get("javascript_regression_path")) and changes.get(path):
-        return path
-    return data["regression_path"]
+    matches = [path for path in ticket_regression_paths(data) if path in changes]
+    if len(matches) > 1:
+        raise ContributorError("handoff contains multiple reserved regressions")
+    path = matches[0] if matches else data["regression_path"]
+    check_ticket_native_edits([path], changes)
+    return path
 
 
 def read_handoff(path: Path) -> bytes:
@@ -696,6 +705,8 @@ class Desktop:
         with github.bounded(deadline):
             remote = github.pr_state(task["repo"], revision.pull_request)
             event = revision.review_event(remote)
+            if self.engine.review_outside_scope(task_id, [event]):
+                raise PublicationConflict("review requests work outside the functional repair scope")
             if (remote.state != "open" or remote.stop or remote.waiting or remote.head_sha != revision.head_sha
                     or remote.base_branch != data["base_branch"] or sha256(remote.body) != revision.previous_body_sha256
                     or self.store.seen(task_id, event.id)):
@@ -1024,6 +1035,8 @@ class Desktop:
             self.store.update(task["id"], "skipped", reason="not allowlisted")
             return None
         revision = events is not None
+        if self.engine.review_outside_scope(task["id"], events):
+            return None
         if revision:
             extra_request = task["data"].get("extra_request")
         elif (task["status"] != "queued" and not (retry or regression_retry)) or self.scoped_ids() is not None:
@@ -1123,7 +1136,8 @@ class Desktop:
         expectation_edit = self.config.expectation_edit_for(
             task["repo"], task["issue"], task["data"]["pr"]["number"] if revision else None,
         )
-        regression_path = f"tests/test_oss_regression_{task['issue']}.py"
+        destinations = new_regression_paths(task["issue"])
+        regression_path = destinations["python"]
         if revision:
             regression_path = task["data"].get("regression_path") or regression_path
         job = {
@@ -1189,8 +1203,19 @@ class Desktop:
             previous, source = regression_retry
             job["data"]["regression_retry_of"] = previous["ticket"]
             job["data"]["corrected_regression"] = source
-        if not revision and not expectation_edit and not regression_retry and "retained_handoff" not in job["data"]:
-            job["data"]["javascript_regression_path"] = regression_path[:-3] + ".test.cjs"
+        if not revision and not expectation_edit and not regression_retry:
+            if retry is None:
+                job["data"]["javascript_regression_path"] = destinations["javascript"]
+                job["data"]["native_regression_paths"] = {
+                    language: destinations[language] for language in ("c", "cpp", "rust")
+                }
+            elif retry[1] is None:
+                # An archive-startup retry inherits only the original ticket's destinations.
+                original = retry[0]["data"]
+                job["data"]["regression_path"] = original["regression_path"]
+                for field in ("javascript_regression_path", "native_regression_paths"):
+                    if field in original:
+                        job["data"][field] = original[field]
         with self.store.db:
             if extra_request is not None:
                 cursor = self.store.db.execute(
@@ -1260,8 +1285,8 @@ class Desktop:
             "All third-party installation and execution MUST use this project's DockerSandbox; no host execution, "
             "host mounts, credentials, Docker socket, browser, plugins, other MCPs or subagents. "
             "Install through PyPI only; repair and tests offline. Use the configured image and all configured tests/checks. "
-            "Source edits may use Python or JavaScript (.js, .mjs, .cjs). JavaScript changes require a Node.js regression. "
-            "For a new repair, establish a passing original baseline, add one meaningful regression failing with target AssertionError on original source, "
+            "Use a regression language authorized by this ticket. JavaScript changes require a Node.js regression. "
+            "For a new repair, establish a passing original baseline, add one meaningful regression failing its target assertion on original source, "
             "then repair and prove the same regression and complete suite pass. Keep prior regression unchanged on code revisions unless the ticket specifies its authorized placement. "
             "For revisions, first read every event, prior_changes, prior_repair and previous_body. "
             + FEEDBACK_GUIDANCE + " "
@@ -1359,6 +1384,16 @@ class Desktop:
                 )
             elif job["data"]["regression_path"].endswith(JAVASCRIPT_SUFFIXES):
                 prompt += " Run the pinned JavaScript regression with node --test on its path in Docker."
+            native_paths = [path for path in ticket_regression_paths(job["data"])
+                            if path.endswith((".c", ".cpp", ".rs"))]
+            if native_paths:
+                prompt += (
+                    f" For a bounded C, C++ or Rust functional repair, choose the matching pinned "
+                    f"regression destination from {native_paths} and pass its exact path to regression_write. "
+                    f"{NATIVE_TEST_FORMAT} Import regression_argv "
+                    "from oss_contributor.engine and pass its result for the selected path as argv to "
+                    "worker.tool('sandbox_exec', ...). Verify the same assertion on both source versions."
+                )
         if "retry_policy" in job["data"]:
             prompt += (
                 " Safe-read retries belong to the toolbox/controller, not a worker-written loop. "

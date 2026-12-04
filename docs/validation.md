@@ -1,5 +1,20 @@
 # Validation and release scope
 
+## Workflow v0.29 native repairs — 2026-12-04
+
+A staged export on macOS used CPython 3.12.2 and locked development dependencies. A separate managed Docker image supplied C11, C++17 and Rust 2021 compilers. All target projects, controller state and handoffs in these checks were synthetic.
+
+| Check | Observed result |
+| --- | --- |
+| Default suite | 641 passed and 22 skipped. The 21 opt-in Docker tests ran separately. The live-model test remained disabled. |
+| Docker integration | All 21 tests passed. These include real compilers for all three languages, independent rejection of build failures and crashes, both controller modes, the installation proxy and 14/14 frozen controller decisions. |
+| C++ project | CMake configured and built a small project. CTest passed the existing test before and after the repair. The added assertion for `add(2, 3) == 5` failed on the original subtraction and passed after the fix. |
+| Rust project | `cargo test --locked --offline` passed the existing integration test on the baseline and both integration tests after the fix. The controller independently observed the new assertion fail and then pass. |
+| Static checks and distribution | Ruff, mypy across 36 source files, the uv dependency lock, JavaScript syntax and the shell launcher passed. The wheel built from the sdist installed in a fresh environment, including the native checker and the public config template. |
+| Recovery rehearsal | All 10 scenarios and 78 checks passed with real Docker, scripted native handoffs and an in-memory GitHub adapter. |
+
+The first full Docker pass exposed a sandbox command-name check that rejected `g++` before it ran. The corrected check accepts the plus sign in executable names and continues to pass command arguments directly to Docker. Live model performance and upstream acceptance were outside this verification. See the [workflow change](workflows/changes/2026-12-04-006-native-project-repairs.md).
+
 ## Workflow v0.28 integrated snapshot — 2026-12-04
 
 The source under test was [adb3566](https://github.com/Rainyyyyyyy111/autonomous-oss-contributor/commit/adb356690fb0950595c1274be25a5507dc7f396a), based on `9dc7538`. Local checks used a fresh Git archive, CPython 3.12.2 on macOS and locked development dependencies. Docker used a separate image tag built from this snapshot.

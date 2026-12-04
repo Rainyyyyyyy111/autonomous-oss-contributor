@@ -96,6 +96,7 @@ with WorkerTools(assigned_job_path) as worker:
     # Other operations: repo_list, repo_search, repo_apply, sandbox_exec.
     # regression_write {"content": ...} writes the ticket's default regression.
     # For JavaScript, pass the ticket's javascript_regression_path as "path".
+    # For C, C++ or Rust, select the corresponding path from native_regression_paths.
     # repo_restore_prior {} restores the pinned patch for a revision.
     candidate = worker.snapshot()
 ```

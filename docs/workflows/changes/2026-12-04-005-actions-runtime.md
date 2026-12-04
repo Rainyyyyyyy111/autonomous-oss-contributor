@@ -36,3 +36,5 @@
 ## 待观察与结果
 
 首轮推送后按提交记录四项 CI 作业的完成状态、是否仍有 Node.js 20 弃用告警，以及工具安装是否成功。基线通过 4/4 项作业，新依赖的托管结果待观察。
+
+2026-12-04 复核：提交 `fc27798` 的托管作业全部通过（Linux 两种 Python 版本、macOS 和 Docker）。读取四个作业的全部注解，Node.js 20 弃用告警为 0 条。macOS 的队列容量提示为普通通知。[本次 CI 运行](https://github.com/Rainyyyyyyy111/autonomous-oss-contributor/actions/runs/47267160940)

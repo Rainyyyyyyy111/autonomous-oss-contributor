@@ -229,7 +229,8 @@ class GitHub:
 
     def discover(self, options: Discovery) -> list[dict]:
         since = datetime.now(ZoneInfo(self.timezone)).date() - timedelta(days=options.pushed_days)
-        query = f"language:Python stars:>={options.min_stars} pushed:>={since} archived:false is:public fork:false"
+        languages = "language:Python language:JavaScript language:C language:C++ language:Rust"
+        query = f"{languages} stars:>={options.min_stars} pushed:>={since} archived:false is:public fork:false"
         result = self.api(
             "search/repositories?"
             + urlencode(

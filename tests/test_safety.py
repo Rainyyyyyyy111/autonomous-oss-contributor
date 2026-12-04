@@ -2,7 +2,8 @@ import io
 import tarfile
 
 import pytest
-from conftest import BASE, FIX, REGRESSION
+from conftest import BASE, FIX, REGRESSION, FixtureSandbox
+from test_native import case_source, regression_path
 
 from oss_contributor.config import Limits, Repository
 from oss_contributor.config import TestExpectationEdit as ExpectationEdit
@@ -11,6 +12,7 @@ from oss_contributor.process import ContributorError
 from oss_contributor.safety import (
     check_regression,
     eligibility,
+    is_test,
     safe_path,
     unpack_archive,
     validate_changes,
@@ -246,3 +248,85 @@ def test_runtime_restrictions_preserve_separate_contribution_bans(guidance):
     assert not restricts_automated_contributions(guidance)
     assert restricts_automated_contributions(guidance + " No AI-generated PRs.")
     assert restricts_automated_contributions("No automated contributions. " + guidance)
+
+
+@pytest.mark.parametrize(("source", "language"), [
+    ("src/calc.c", "c"), ("include/calc.h", "c"), ("include/calc.h", "cpp"),
+    ("src/calc.C", "cpp"), ("include/calc.hpp", "cpp"), ("src/calc.rs", "rs"),
+])
+def test_native_fix_and_assertion_share_a_language_and_line_budget(source, language):
+    path = regression_path(language)
+    before = ("pub fn add(x: i32, y: i32) -> i32 { x - y }" if language == "rs"
+              else "int add(int x, int y) { return x - y; }")
+    after = before.replace("x - y", "x + y")
+    assertion = case_source(language).replace("../src/calc." + language, "../" + source)
+    base = {source: before}
+    final = {source: after, path: assertion}
+    changes, added, removed = validate_changes(base, final, path, Limits())
+    assert changes == final
+    assert (added, removed) == (len(assertion.splitlines()) + 1, 1)
+    with pytest.raises(ContributorError, match="line limit"):
+        validate_changes(base, final, path, Limits(max_lines=2))
+
+
+@pytest.mark.parametrize(("path", "regression"), [
+    ("src/calc.c", "rs"), ("src/calc.rs", "python"), ("src/calc.cpp", "c"),
+    ("src/calc.py", "cpp"), ("src/calc.js", "rs"),
+])
+def test_native_patch_rejects_unverified_languages(path, regression):
+    assertion = REGRESSION if regression == "python" else case_source(regression)
+    destination = regression_path("py" if regression == "python" else regression)
+    with pytest.raises(ContributorError, match="matching language"):
+        validate_changes({path: "previous"}, {path: "updated", destination: assertion}, destination, Limits())
+
+
+@pytest.mark.parametrize("path", [
+    "src/CalcTest.cpp", "lib/calc_spec.cc", "src/testCalc.h", "src/UnitTests/legacy.c", "src/tests.rs",
+])
+def test_native_existing_test_names_are_protected(path):
+    assert is_test(path)
+
+
+@pytest.mark.parametrize(("path", "protected_text"), [
+    ("src/calc.rs", "#[cfg(any(test, feature = \"fixture\"))]\nmod internal_tests {}"),
+    ("src/calc.rs", "#[test] fn existing() {}"), ("src/calc.cpp", "TEST(Sum, Existing) {}"),
+    ("src/calc.cpp", "#define NDEBUG"), ("src/calc.c", "/* NOLINTBEGIN */"),
+    ("src/calc.rs", "#[allow(unused)]"), ("src/calc.rs", "unsafe fn existing() {}"),
+])
+def test_embedded_tests_and_native_suppressions_block_removal_and_addition(path, protected_text):
+    language = path.split(".")[-1]
+    destination = regression_path(language)
+    for original, updated in ((protected_text, "clean"), ("clean", protected_text)):
+        repo = {path: original}
+        with FixtureSandbox(None, repo, 0) as box:
+            with pytest.raises(ContributorError, match="native"):
+                box.tool("repo_apply", {"changes": {path: updated}}, writable=True)
+            assert box.snapshot() == repo
+        with pytest.raises(ContributorError, match="native"):
+            validate_changes(repo, {path: updated, destination: case_source(language)}, destination, Limits())
+
+
+@pytest.mark.parametrize("absolute", ["crate/build.rs", "crate/hook.rs", "crate/fixtures_dir/check.rs"])
+def test_custom_cargo_build_and_test_target_remain_protected(absolute):
+    base = {
+        "crate/Cargo.toml": '[package]\nname = "calc"\nbuild = "./hook.rs"\n'
+                             '[[test]]\nname = "integration"\npath = "fixtures_dir/check.rs"\n',
+        absolute: "fn main() {}",
+    }
+    destination = regression_path("rs")
+    changes = {absolute: "fn main() { }"}
+    with FixtureSandbox(None, base, 0) as box:
+        with pytest.raises(ContributorError):
+            box.tool("repo_apply", {"changes": changes}, writable=True)
+    with pytest.raises(ContributorError, match="protected"):
+        validate_changes(base, {**base, **changes, destination: case_source("rs")}, destination, Limits())
+
+
+def test_rust_procedural_macro_scope_and_unrelated_manifest_fixture():
+    path = "src/calc.rs"
+    base = {path: "pub fn add(a: i32, b: i32) -> i32 { a - b }", "fixtures/bad/Cargo.toml": "[incomplete"}
+    changes = {path: base[path].replace("a - b", "a + b"), regression_path("rs"): case_source("rs")}
+    validate_changes(base, {**base, **changes}, regression_path("rs"), Limits())
+    base["Cargo.toml"] = '[package]\nname = "calc"\n[lib]\nproc-macro = true'
+    with pytest.raises(ContributorError, match="procedural macro"):
+        validate_changes(base, {**base, **changes}, regression_path("rs"), Limits())

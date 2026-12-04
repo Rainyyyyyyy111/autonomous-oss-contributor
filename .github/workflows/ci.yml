@@ -62,7 +62,7 @@ jobs:
           download-from-astral-mirror: false
       - run: uv sync --locked --extra dev
       - run: docker build -t oss-contributor-runner:0.1 src/oss_contributor/runtime
-      - run: uv run pytest tests/test_docker.py -q
+      - run: uv run pytest -m docker -q
         env:
           OSS_TEST_DOCKER: "1"
       - name: Frozen quality gates and autonomous recovery rehearsal
