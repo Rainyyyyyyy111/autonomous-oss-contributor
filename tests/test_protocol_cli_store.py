@@ -131,3 +131,32 @@ def test_oversized_archive_stream_is_rejected_without_disk_spooling():
             max_output=1000,
             reject_truncation=True,
         )
+
+
+def test_process_timeout_ignores_already_exited_process_group(monkeypatch):
+    from oss_contributor import process as process_module
+    from oss_contributor.errors import CommandTimeout
+
+    real_killpg = process_module.os.killpg
+
+    def fake_killpg(pid, sig):
+        real_killpg(pid, sig)
+        raise ProcessLookupError("already exited")
+
+    monkeypatch.setattr(process_module.os, "killpg", fake_killpg)
+    with pytest.raises(CommandTimeout, match="timed out"):
+        run_command([sys.executable, "-c", "import time; time.sleep(20)"], timeout=0.05)
+
+
+def test_store_context_manager_unicode_jsonl_and_indexes(rig):
+    with Store(rig[0]) as second:
+        second.event(None, "unicode_check", {"note": "中文日志"})
+        indexes = {
+            row[0]
+            for row in second.db.execute(
+                "SELECT name FROM sqlite_master WHERE type='index'"
+            ).fetchall()
+        }
+        assert {"idx_tasks_status", "idx_desktop_jobs_state", "idx_model_calls_task"} <= indexes
+    jsonl = (rig[1].home / "events.jsonl").read_text(encoding="utf-8")
+    assert "中文日志" in jsonl

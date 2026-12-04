@@ -40,10 +40,10 @@ def load_corpus() -> dict:
 
 def resolve_image(image: str) -> str:
     result = run_command(["docker", "image", "inspect", "--format", "{{.Id}}", image], timeout=15, check=True)
-    value = result.output.strip()
-    if not re.fullmatch(r"sha256:[a-f0-9]{64}", value):
+    ids = re.findall(r"(?m)^sha256:[a-f0-9]{64}$", result.output)
+    if len(ids) != 1:
         raise ValueError("evaluation needs one immutable local Docker image ID")
-    return value
+    return ids[0]
 
 
 def read_evaluation_json(path: Path) -> dict:

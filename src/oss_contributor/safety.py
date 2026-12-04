@@ -189,6 +189,9 @@ def validate_changes(
         if path != regression_path and not path.endswith(".py"):
             raise ContributorError(f"v1 only changes Python source files: {path}")
         content = final.get(path)
+        old_lines = base.get(path, "").splitlines()
+        new_lines = (content or "").splitlines()
+        opcodes = difflib.SequenceMatcher(None, old_lines, new_lines).get_opcodes()
         if content is not None:
             if len(content.encode()) > MAX_FILE:
                 raise ContributorError("changed file too large")
@@ -197,19 +200,23 @@ def validate_changes(
                 content,
             ) and content != base.get(path):
                 # Compare additions rather than rejecting pre-existing suppressions below.
-                for line in difflib.ndiff(base.get(path, "").splitlines(), content.splitlines()):
-                    if line.startswith("+ ") and re.search(
-                        r"\b(skip|skipif|xfail|importorskip)\b|noqa|type:\s*ignore", line
-                    ):
-                        raise ContributorError("patch adds skipping or suppressions")
+                for tag, _i1, _i2, j1, j2 in opcodes:
+                    if tag in {"insert", "replace"}:
+                        for line in new_lines[j1:j2]:
+                            if re.search(
+                                r"\b(skip|skipif|xfail|importorskip)\b|noqa|type:\s*ignore", line
+                            ):
+                                raise ContributorError("patch adds skipping or suppressions")
             try:
                 ast.parse(content)
             except SyntaxError:
                 raise ContributorError(f"patch contains invalid Python: {path}") from None
         changes[path] = content
-        for line in difflib.ndiff(base.get(path, "").splitlines(), (content or "").splitlines()):
-            added += line.startswith("+ ")
-            removed += line.startswith("- ")
+        for tag, i1, i2, j1, j2 in opcodes:
+            if tag in {"insert", "replace"}:
+                added += j2 - j1
+            if tag in {"delete", "replace"}:
+                removed += i2 - i1
     if regression_path not in changes or regression_path in base or not final.get(regression_path):
         raise ContributorError("a new regression test is required")
     check_regression(final[regression_path])

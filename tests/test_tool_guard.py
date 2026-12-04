@@ -335,3 +335,28 @@ def test_native_snapshot_failure_persists_cancellation(rig, monkeypatch):
     job = rig[1].desktop_job(action["ticket"])
     assert job["state"] == "cancelling" and job["data"]["tool_activity"]["pending"]
     assert desktop.tick()["action"] == "cancel"
+
+
+def test_worker_tools_run_deadline_respects_worker_expires(rig, monkeypatch):
+    from oss_contributor import worker_tools as wt_module
+
+    desktop, action = native(rig)
+    job = rig[1].desktop_job(action["ticket"])
+    now = time.time()
+    job["expires"] = now + 600
+    job["data"]["worker_expires"] = now + 40
+    rig[1].save_desktop_job(job)
+
+    captured_deadlines = []
+    real_retry = wt_module.retry_read
+
+    def spy_retry(*args, **kwargs):
+        captured_deadlines.append(kwargs["deadline"])
+        return real_retry(*args, **kwargs)
+
+    monkeypatch.setattr(wt_module, "retry_read", spy_retry)
+    with toolbox(rig, action) as worker:
+        worker.tool("repo_list", {})
+    assert len(captured_deadlines) >= 2
+    for deadline in captured_deadlines:
+        assert deadline - time.monotonic() <= 45

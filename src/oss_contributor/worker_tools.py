@@ -43,6 +43,10 @@ class WorkerTools:
         self.box: Any = None
         self.workspace = fingerprint({})
 
+    @staticmethod
+    def _worker_expires(job: dict) -> float:
+        return min(job["expires"], job["data"].get("worker_expires", job["expires"]))
+
     def _job(self) -> dict:
         job = self.store.desktop_job(self.ticket)
         task = self.store.get(job["task"])
@@ -52,7 +56,7 @@ class WorkerTools:
         if scope["mode"] == "monitor" and identity not in scope["targets"]:
             raise PermissionDenied("worker tool ticket is outside the persisted monitor scope")
         if (self.store.meta("paused") or job["state"] != "attached"
-            or job["data"].get("thread_stopped") or time.time() >= min(job["expires"], job["data"].get("worker_expires", job["expires"]))
+            or job["data"].get("thread_stopped") or time.time() >= self._worker_expires(job)
             or task["status"] != "desktop_running"):
             raise Cancelled("worker tool ticket is not running")
         if "tool_policy" not in job["data"]:
@@ -93,7 +97,7 @@ class WorkerTools:
         try:
             return retry_read(attempt, safe=name in {"repo_list", "repo_read", "repo_search", "repo_snapshot"},
                               policy=policy, reserve=lambda: self._reserve_retry(policy),
-                              deadline=time.monotonic() + max(0, job["expires"] - time.time()),
+                              deadline=time.monotonic() + max(0, self._worker_expires(job) - time.time()),
                               check=self._job, on_error=self._remember_error)
         except FatalOperationError as exc:
             with self.store.lock():
@@ -155,7 +159,7 @@ class WorkerTools:
             def open_workspace():
                 job = self._job()
                 repo = Repository.model_validate(job["data"]["repository"])
-                deadline = time.monotonic() + max(0, min(job["expires"], job["data"].get("worker_expires", job["expires"])) - time.time())
+                deadline = time.monotonic() + max(0, self._worker_expires(job) - time.time())
                 if isinstance(self.github, GitHub):
                     self.github.retry_policy = RetryPolicy.model_validate(job["data"].get(
                         "retry_policy", {"max_attempts": 1, "max_retries": 0},

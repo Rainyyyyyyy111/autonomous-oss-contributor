@@ -31,17 +31,17 @@ def check_path(root: Path, relative: str):
             raise ContributorError(f"skill upgrade refuses linked paths: {relative}")
 
 
-def atomic_write(path: Path, data: bytes):
+def atomic_write(path: Path, data: bytes, mode: int = 0o644):
     path.parent.mkdir(parents=True, exist_ok=True)
     with tempfile.NamedTemporaryFile(
         dir=path.parent, prefix=".oss-install-", delete=False
     ) as stream:
         temporary = Path(stream.name)
+        os.fchmod(stream.fileno(), mode)
         stream.write(data)
         stream.flush()
         os.fsync(stream.fileno())
     try:
-        temporary.chmod(0o644)
         temporary.replace(path)
     finally:
         temporary.unlink(missing_ok=True)
@@ -53,7 +53,10 @@ def install_skill(destination: Path, config: Path | None = None, upgrade: bool =
     root.mkdir(parents=True, exist_ok=True)
     target = root / "oss-contributor"
     with (root / ".oss-contributor-install.lock").open("a+") as lock:
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            raise ContributorError("another skill installation is running") from None
         if target.is_symlink():
             raise ContributorError("skill installation refuses a linked destination")
         if target.exists() and not upgrade:

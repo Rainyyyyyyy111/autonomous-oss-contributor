@@ -212,8 +212,7 @@ def dashboard(config: ConfigOption = None, output: Annotated[Path | None, typer.
             target = output or store.home / "dashboard.html"
             if target.is_symlink():
                 raise ContributorError("dashboard output cannot be a symbolic link")
-            atomic_write(target, render(data).encode())
-            target.chmod(0o600)
+            atomic_write(target, render(data).encode(), 0o600)
             emit({"dashboard": str(target.resolve()), "generated_at": data["generated_at"],
                   "notice": "Offline snapshot; rerun to refresh. No tasks were started."})
     finally:
@@ -465,8 +464,7 @@ def evaluate_controller(output: Annotated[Path, typer.Option("--output")],
     report = run_evaluation(image, read_evaluation_json(candidates) if candidates else None)
     if output.is_symlink():
         raise ContributorError("evaluation output cannot be linked")
-    atomic_write(output, json.dumps(report, ensure_ascii=False, indent=2).encode())
-    output.chmod(0o600)
+    atomic_write(output, json.dumps(report, ensure_ascii=False, indent=2).encode(), 0o600)
     emit({"report": str(output.resolve()), "metrics": report["metrics"], "scope": report["scope"]})
     if report["metrics"]["matching_decisions"] != report["metrics"]["cases"]:
         raise typer.Exit(1)

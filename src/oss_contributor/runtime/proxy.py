@@ -14,7 +14,11 @@ class Proxy(http.server.BaseHTTPRequestHandler):
         if host.lower() not in ALLOWED or port != "443":
             self.send_error(403)
             return
-        addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        try:
+            addresses = socket.getaddrinfo(host, 443, type=socket.SOCK_STREAM)
+        except socket.gaierror:
+            self.send_error(502)
+            return
         address = next((x for x in addresses if ipaddress.ip_address(x[4][0]).is_global), None)
         if address is None:
             self.send_error(403)
@@ -32,7 +36,10 @@ class Proxy(http.server.BaseHTTPRequestHandler):
                 if not readable:
                     break
                 for source in readable:
-                    chunk = source.recv(65536)
+                    try:
+                        chunk = source.recv(65536)
+                    except BlockingIOError:
+                        continue
                     if not chunk:
                         return
                     target = upstream if source is self.connection else self.connection

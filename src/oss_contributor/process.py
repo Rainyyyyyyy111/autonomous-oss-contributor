@@ -16,6 +16,14 @@ from .errors import RateLimited as RateLimited
 from .models import CommandResult
 
 
+def terminate_process_group(pid: int, sig: int = signal.SIGKILL):
+    """Best-effort process-group signal; ignore ESRCH/EPERM when already exiting."""
+    try:
+        os.killpg(pid, sig)
+    except OSError:
+        pass
+
+
 def run_bytes(
     argv: list[str],
     *,
@@ -52,11 +60,7 @@ def run_bytes(
                 if not truncated and len(captured) + len(chunk) > max_output:
                     truncated = True
                     if reject_truncation and proc.poll() is None:
-                        try:
-                            os.killpg(proc.pid, signal.SIGKILL)
-                        except OSError:
-                            # The process can exit between poll and killpg on macOS.
-                            pass
+                        terminate_process_group(proc.pid, signal.SIGKILL)
                 if len(captured) < max_output:
                     captured.extend(chunk[: max_output - len(captured)])
 
@@ -65,11 +69,11 @@ def run_bytes(
         try:
             proc.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
-            os.killpg(proc.pid, signal.SIGKILL)
+            terminate_process_group(proc.pid, signal.SIGKILL)
             proc.wait()
             raise CommandTimeout(f"Command timed out or interrupted: {argv[0]}") from None
         except KeyboardInterrupt:
-            os.killpg(proc.pid, signal.SIGKILL)
+            terminate_process_group(proc.pid, signal.SIGKILL)
             proc.wait()
             raise
         finally:

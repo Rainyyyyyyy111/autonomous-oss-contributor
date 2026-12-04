@@ -39,6 +39,13 @@ ISSUE_QUERY = """query($owner:String!,$name:String!,$number:Int!){
  source{... on PullRequest{number title state url}}}}}}}}"""
 
 
+def _is_not_found(exc: ContributorError) -> bool:
+    """Recognize HTTP 404 without misclassifying RateLimited(404) or typed failures."""
+    if isinstance(exc, RemoteRejected):
+        return exc.status == 404
+    return type(exc) is ContributorError and bool(re.search(r"\b404\b", str(exc)))
+
+
 class GitHub:
     def __init__(self, timezone: str = "Asia/Singapore"):
         self._login: str | None = None
@@ -274,7 +281,7 @@ class GitHub:
         try:
             data = self.api(endpoint)
         except ContributorError as exc:
-            if "404" in str(exc):
+            if _is_not_found(exc):
                 return ""
             raise
         if not isinstance(data, dict) or data.get("encoding") != "base64":
@@ -412,27 +419,28 @@ class GitHub:
         comments = self._pages(f"repos/{repo}/issues/{number}/comments")
         reviews = self._pages(f"repos/{repo}/pulls/{number}/reviews")
         inline = self._pages(f"repos/{repo}/pulls/{number}/comments")
-        for item in comments + reviews + inline:
-            if item.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}:
-                continue
-            body = item.get("body") or ""
-            stop |= bool(STOP.search(body))
-            if not body.strip() or item.get("state") == "DISMISSED":
-                continue
-            event = ReviewEvent(
-                id=f"review:{item.get('node_id', item['id'])}:{item.get('updated_at', item.get('submitted_at', ''))}",
-                body=body,
-                url=item.get("html_url") or "",
-                author=(item.get("user") or {}).get("login", ""),
-                commit_sha=item.get("commit_id") or "",
-                path=item.get("path") or "",
-                review_state=item.get("state") or "",
-            )
-            history.append(event)
-            if item in comments or (
-                item.get("commit_id") == head and item.get("state") != "DISMISSED"
-            ):
-                events.append(event)
+        for is_issue_comment, group in ((True, comments), (False, reviews), (False, inline)):
+            for item in group:
+                if item.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}:
+                    continue
+                body = item.get("body") or ""
+                stop |= bool(STOP.search(body))
+                if not body.strip() or item.get("state") == "DISMISSED":
+                    continue
+                event = ReviewEvent(
+                    id=f"review:{item.get('node_id', item['id'])}:{item.get('updated_at', item.get('submitted_at', ''))}",
+                    body=body,
+                    url=item.get("html_url") or "",
+                    author=(item.get("user") or {}).get("login", ""),
+                    commit_sha=item.get("commit_id") or "",
+                    path=item.get("path") or "",
+                    review_state=item.get("state") or "",
+                )
+                history.append(event)
+                if is_issue_comment or (
+                    item.get("commit_id") == head and item.get("state") != "DISMISSED"
+                ):
+                    events.append(event)
         checks = self.api(f"repos/{repo}/commits/{head}/check-runs?per_page=100")
         statuses = self.api(f"repos/{repo}/commits/{head}/status?per_page=100")
         waiting = ""
@@ -482,7 +490,12 @@ class GitHub:
                 if run.get("conclusion") == "action_required":
                     waiting = "CI awaiting maintainer authorization"
                     continue
-                log = run_command(["gh", "run", "view", run_match[1], "-R", repo, "--log-failed"])
+                if self.before_read:
+                    self.before_read()
+                log = run_command(
+                    ["gh", "run", "view", run_match[1], "-R", repo, "--log-failed"],
+                    timeout=self.timeout(60),
+                )
                 if log.code or not log.output.strip():
                     waiting = "failed CI logs unavailable"
                 else:
@@ -557,7 +570,7 @@ class GitHub:
         try:
             metadata = self.api(f"repos/{fork}")
         except ContributorError as exc:
-            if "404" not in str(exc):
+            if not _is_not_found(exc):
                 raise
             created = self.api(
                 f"repos/{repo}/forks",
@@ -573,7 +586,7 @@ class GitHub:
                     metadata = self.api(f"repos/{fork}")
                     break
                 except ContributorError as error:
-                    if "404" not in str(error):
+                    if not _is_not_found(error):
                         raise
             if metadata is None:
                 raise ContributorError(
@@ -605,7 +618,7 @@ class GitHub:
         try:
             ref = self.api(f"repos/{fork}/git/ref/heads/{branch}")
         except ContributorError as exc:
-            if "404" not in str(exc):
+            if not _is_not_found(exc):
                 raise
             ref = None
         digest = hashlib.sha256(json.dumps(changes, sort_keys=True).encode()).hexdigest()

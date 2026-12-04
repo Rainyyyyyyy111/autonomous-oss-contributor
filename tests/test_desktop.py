@@ -455,3 +455,28 @@ def test_desktop_cli_setup_uses_empty_allowlist_and_real_native_tools(tmp_path):
     payload = json.loads(result.stdout)
     assert payload["allowlisted_repositories"] == 0
     assert "create_thread" in payload["required_app_tools"]
+
+
+def test_rate_limit_during_verified_publication_reconciles_instead_of_escalating(rig, tmp_path):
+    desktop = Desktop(rig[4])
+    action = desktop.tick()
+    assert Path(action["job_path"]).stat().st_mode & 0o777 == 0o600
+    original_publish = rig[2].publish
+
+    def limited(*args, **kwargs):
+        raise RateLimited(180)
+
+    rig[2].publish = limited
+    result, _ = complete(desktop, action, tmp_path)
+    assert "reconcile" in result["reason"]
+    task = rig[1].get(action["task_id"])
+    assert task["status"] in {"validated", "publishing"}
+    assert float(rig[1].meta("github_retry_after")) > time.time() + 150
+    assert not any(n["kind"] == "needs_attention" for n in rig[1].notifications())
+
+    rig[2].publish = original_publish
+    rig[1].set_meta("github_retry_after", "0")
+    rig[1].update(action["task_id"], next_reconcile=0)
+    desktop.tick()
+    assert rig[1].get(action["task_id"])["status"] == "open"
+    assert len(rig[2].published) == 1

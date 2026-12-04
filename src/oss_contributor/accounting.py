@@ -208,9 +208,12 @@ class Accounting:
                                   (status, time.time(), call_id))
 
     def report(self, task_ids: set[int] | None = None) -> dict:
-        rows = self.store.db.execute("SELECT id FROM model_calls ORDER BY created,id").fetchall()
-        calls = [self.get(row[0]) for row in rows]
-        calls = [call for call in calls if task_ids is None or call["task"] in task_ids]
+        rows = self.store.db.execute("SELECT * FROM model_calls ORDER BY created,id").fetchall()
+        calls = [
+            {**dict(row), "data": json.loads(row["data"])}
+            for row in rows
+            if task_ids is None or row["task"] in task_ids
+        ]
         for call in calls:
             cost = self.estimate(call["data"])
             call["estimated_usd"] = str(cost) if cost is not None else None

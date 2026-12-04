@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import json
 import re
 import time
+from collections import Counter
 from datetime import datetime
 
 from .store import Store
@@ -13,7 +15,17 @@ class Selector:
     def __init__(self, store: Store):
         self.store = store
 
-    def evaluate(self, task: dict, now: float | None = None) -> dict:
+    def _merged_counts(self) -> Counter[str]:
+        counts: Counter[str] = Counter()
+        for row in self.store.db.execute("SELECT data FROM pr_outcomes").fetchall():
+            record = json.loads(row[0])
+            if record.get("state") == "merged":
+                counts[record["repo"].lower()] += 1
+        return counts
+
+    def evaluate(
+        self, task: dict, now: float | None = None, *, merged_counts: Counter[str] | None = None
+    ) -> dict:
         now = time.time() if now is None else now
         evidence = task["data"].get("discovery", task["data"].get("issue", {}))
         text = f"{evidence.get('title', '')}\n{evidence.get('body', '')}"
@@ -53,12 +65,8 @@ class Selector:
         add(bool(re.search(r"\b(redesign|breaking change|new feature|feature request|rewrite)\b", text, re.I)),
             -25, "possible design/feature scope; requires conservative assessment")
         # At most a small ordering bonus; closure alone is never a negative training label.
-        rows = self.store.db.execute("SELECT data FROM pr_outcomes").fetchall()
-        import json
-
-        history = [json.loads(row[0]) for row in rows]
-        merged = sum(r["repo"].lower() == task["repo"].lower() and r["state"] == "merged"
-                     for r in history)
+        counts = self._merged_counts() if merged_counts is None else merged_counts
+        merged = counts.get(task["repo"].lower(), 0)
         add(merged > 0, min(6, merged * 2), "previous observed merges in this repository (capped bonus)")
         return {
             "score": sum(s["points"] for s in signals), "signals": signals,
@@ -70,8 +78,10 @@ class Selector:
     def queue(self, *, persist: bool = False) -> list[dict]:
         result = []
         now = time.time()
-        for task in self.store.tasks(("queued",)):
-            selection = self.evaluate(task, now)
+        queued = self.store.tasks(("queued",))
+        merged_counts = self._merged_counts() if queued else Counter()
+        for task in queued:
+            selection = self.evaluate(task, now, merged_counts=merged_counts)
             if persist and task["data"].get("selection") != selection:
                 self.store.update(task["id"], selection=selection)
             result.append({**task, "selection": selection})

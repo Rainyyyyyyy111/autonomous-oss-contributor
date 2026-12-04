@@ -106,28 +106,40 @@ class LearningMemory:
             )
         events = {event.id: event for event in remote.feedback_history + remote.events}
         with self.store.db:
+            tombstones = {
+                row[0]
+                for row in self.store.db.execute(
+                    "SELECT record_id FROM memory_tombstones WHERE task=?", (task["id"],),
+                )
+            }
+            existing_rows = {
+                row["event"]: row["data"]
+                for row in self.store.db.execute(
+                    "SELECT event,data FROM feedback_memory WHERE task=?", (task["id"],),
+                )
+            }
+            max_revisions: dict[str, int] = {}
+            for raw in existing_rows.values():
+                parsed = json.loads(raw)
+                src = self.source(parsed["event"])[0]
+                rev = parsed.get("revision", 0)
+                if rev > max_revisions.get(src, 0):
+                    max_revisions[src] = rev
             for event in events.values():
                 # Preserve edits even when an adapter omits updated_at from the event ID.
                 key = hashlib.sha256(json.dumps(
                     [event.id, event.body], ensure_ascii=False,
                 ).encode()).hexdigest()
-                if self.store.db.execute("SELECT 1 FROM memory_tombstones WHERE task=? AND record_id=?",
-                                         (task["id"], key)).fetchone():
+                if key in tombstones:
                     continue
-                row = self.store.db.execute(
-                    "SELECT data FROM feedback_memory WHERE task=? AND event=?",
-                    (task["id"], key),
-                ).fetchone()
-                if row:
-                    data = json.loads(row["data"])
+                existing_raw = existing_rows.get(key)
+                if existing_raw is not None:
+                    data = json.loads(existing_raw)
                 else:
                     tags = categories(event)
                     source_id, source_version = self.source(event.model_dump())
-                    previous_versions = [json.loads(row[0]) for row in self.store.db.execute(
-                        "SELECT data FROM feedback_memory WHERE task=?", (task["id"],),
-                    )]
-                    revision = 1 + max((record.get("revision", 0) for record in previous_versions
-                                        if self.source(record["event"])[0] == source_id), default=0)
+                    revision = 1 + max_revisions.get(source_id, 0)
+                    max_revisions[source_id] = revision
                     data = {
                         "record_id": key, "repo": task["repo"], "issue": task["issue"],
                         "pr": task["data"]["pr"], "event": event.model_dump(),
@@ -149,8 +161,9 @@ class LearningMemory:
                     }
                 data["last_pr_state"] = remote.state
                 encoded = json.dumps(data, ensure_ascii=False)
-                if not row or row["data"] != encoded:
+                if existing_raw is None or existing_raw != encoded:
                     changed = True
+                existing_rows[key] = encoded
                 self.store.db.execute(
                     "INSERT INTO feedback_memory VALUES(?,?,?,?,?) "
                     "ON CONFLICT(task,event) DO UPDATE SET data=excluded.data,last_seen=excluded.last_seen",
@@ -164,12 +177,20 @@ class LearningMemory:
             "SELECT * FROM feedback_memory ORDER BY first_seen DESC,task,event"
         ).fetchall()
         visible = self.store.visible_task_ids()
-        records = [
-            {**json.loads(row["data"]), "task": row["task"],
-             "first_seen": row["first_seen"], "last_seen": row["last_seen"],
-             "addressed": self.store.seen(row["task"], json.loads(row["data"])["event"]["id"])}
-            for row in rows if row["task"] in visible
-        ]
+        processed = {
+            (row["task"], row["event"])
+            for row in self.store.db.execute("SELECT task,event FROM processed")
+        }
+        records = []
+        for row in rows:
+            if row["task"] not in visible:
+                continue
+            payload = json.loads(row["data"])
+            records.append({
+                **payload, "task": row["task"],
+                "first_seen": row["first_seen"], "last_seen": row["last_seen"],
+                "addressed": (row["task"], payload["event"]["id"]) in processed,
+            })
         latest: dict[tuple[int, str], tuple[tuple[float, int, float, str], str]] = {}
         for record in records:
             source_id, version = self.source(record["event"])
@@ -320,7 +341,7 @@ class LearningMemory:
             raise PermissionDenied("learning export directory must not be linked")
         directory.mkdir(exist_ok=True, mode=0o700)
         json_path, md_path = directory / "feedback.json", directory / "report.md"
-        atomic_write(json_path, json.dumps(report, ensure_ascii=False, indent=2).encode())
+        atomic_write(json_path, json.dumps(report, ensure_ascii=False, indent=2).encode(), 0o600)
         lines = ["# Feedback learning memory", "", report["note"], "",
                  f"Records: {len(report['records'])}; locally addressed: {report['addressed']}.", "",
                  f"Observed PR outcomes: {json.dumps(report['outcome_counts'], sort_keys=True)}.", ""]
@@ -336,7 +357,7 @@ class LearningMemory:
                 lines += [f"- Hypothesis: {item['hypothesis']}",
                           f"- Prevention: {item['prevention']}"]
             lines += ["", "Original feedback and detection context: see feedback.json.", ""]
-        atomic_write(md_path, "\n".join(lines).encode())
+        atomic_write(md_path, "\n".join(lines).encode(), 0o600)
         return {"records": len(report["records"]), "outcomes": len(report["outcomes"]),
                 "json": str(json_path), "markdown": str(md_path)}
 

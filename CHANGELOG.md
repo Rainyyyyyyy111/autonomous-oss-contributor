@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Harden reliability, file permissions and local query performance while preserving Workflow v0.6 contracts: keep verified publications recoverable on `RateLimited` in `desktop.finish()`, bound `WorkerTools._run()` retries by `worker_expires`, avoid misclassifying typed errors such as `RateLimited(404)` as HTTP 404, enforce `before_read`/deadlines on CI log fetches, handle already-exited process groups safely, eliminate SQLite N+1 queries and add indexes, close `0o600` atomic-write permission windows, speed up patch diffing, tolerate Docker CLI warnings in `evaluation.resolve_image()`, and handle DNS/non-blocking errors in the PyPI proxy. See [CHG-20261120-001](docs/workflows/changes/2026-11-20-001-reliability-perf-hardening.md).
+
 - Mark the reviewed source checkpoint with annotated Git tag `v0.3`; retain Python package `0.3.0a1` and Workflow v0.6. Record the actual tag target and authorized origin push scope in [CHG-20261102-002](docs/workflows/changes/2026-11-02-002-version-marker.md).
 
 - Record local dependency-complete commit batches and actual Git locators for Workflow v0.3–v0.6, verify exported staged snapshots, and distinguish current checks from prior full-suite/Docker evidence. No runtime contract or package release change. See [CHG-20261102-001](docs/workflows/changes/2026-11-02-001-local-commits.md).

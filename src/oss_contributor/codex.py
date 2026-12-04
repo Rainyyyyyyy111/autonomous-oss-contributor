@@ -10,6 +10,7 @@ import tempfile
 import threading
 import time
 import tomllib
+from collections import deque
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, TypeVar
@@ -29,7 +30,7 @@ from .errors import (
     ProtocolFailure,
     classify_error,
 )
-from .process import ContributorError, QuotaExhausted, run_command
+from .process import ContributorError, QuotaExhausted, run_command, terminate_process_group
 from .retries import retry_read
 from .tool_guard import ExecutionLimitExceeded, ToolGuard
 
@@ -113,7 +114,7 @@ class RPC:
         self.process, self.deadline, self.tool_handler = process, deadline, tool_handler
         self.inbox: queue.Queue = queue.Queue(maxsize=200)
         self.serial = 0
-        self.notifications: list[dict] = []
+        self.notifications: deque[dict] = deque()
         threading.Thread(target=self._read, daemon=True).start()
 
     def _read(self):
@@ -329,11 +330,11 @@ goals = false
                         yield rpc, tmp
                     finally:
                         if process.poll() is None:
-                            os.killpg(process.pid, signal.SIGTERM)
+                            terminate_process_group(process.pid, signal.SIGTERM)
                             try:
                                 process.wait(timeout=3)
                             except subprocess.TimeoutExpired:
-                                os.killpg(process.pid, signal.SIGKILL)
+                                terminate_process_group(process.pid, signal.SIGKILL)
                                 process.wait()
                         for stream in (process.stdin, process.stdout):
                             if stream:
@@ -443,7 +444,7 @@ goals = false
             messages = rpc.notifications
             final_messages: list[str] = []
             while True:
-                notification = messages.pop(0) if messages else rpc.receive()
+                notification = messages.popleft() if messages else rpc.receive()
                 if notification.get("method") == "thread/tokenUsage/updated":
                     params = notification.get("params", {})
                     if params.get("threadId") != thread_id or (

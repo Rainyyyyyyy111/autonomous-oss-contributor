@@ -23,6 +23,7 @@ from pydantic import Field, ValidationError
 from .accounting import MeteringPolicy, UsageObservation, finalization_reserve, provenance
 from .engine import Engine, merged
 from .errors import ValidationFailure, classify_error, publication_recoverable
+from .installation import atomic_write
 from .installation import install_skill as install_skill
 from .models import (
     ACKNOWLEDGEMENT,
@@ -583,12 +584,15 @@ class Desktop:
                 reason="revision limit reached",
             )
             return None
-        available = self.config.limits.model_seconds_per_day - self.store.usage()["model_seconds"]
+        usage = self.store.usage()
+        available = self.config.limits.model_seconds_per_day - usage["model_seconds"]
         if available < 1 or (
-            not revision and self.store.usage()["attempts"] >= self.config.limits.attempts_per_day
+            not revision
+            and (
+                usage["attempts"] >= self.config.limits.attempts_per_day
+                or usage["publications"] >= self.config.limits.prs_per_day
+            )
         ):
-            return None
-        if not revision and self.store.usage()["publications"] >= self.config.limits.prs_per_day:
             return None
         issue = self.engine.github.issue(task["repo"], task["issue"])
         if revision:
@@ -664,7 +668,11 @@ class Desktop:
                 "issue": issue.model_dump(),
                 "repository": repo.model_dump(),
                 "repository_digest": hashlib.sha256(repo.model_dump_json().encode()).hexdigest(),
-                "regression_path": f"tests/test_oss_regression_{task['issue']}.py",
+                "regression_path": (
+                    task["data"]["regression_path"]
+                    if revision and task["data"].get("regression_path")
+                    else f"tests/test_oss_regression_{task['issue']}.py"
+                ),
                 "revision": revision,
                 "previous_head": (task["data"].get("pr") or {}).get("head_sha"),
                 "previous_body": remote.body if revision else "",
@@ -786,7 +794,11 @@ class Desktop:
                                          MeteringPolicy.model_validate(job["data"]["metering_policy"]),
                                          prepared=True, day=job["data"]["budget_day"])
         bundle = {**job, "controller_python": sys.executable, "handoff_schema": Handoff.model_json_schema()}
-        (directory / "job.json").write_text(json.dumps(bundle, ensure_ascii=False, indent=2))
+        atomic_write(
+            directory / "job.json",
+            json.dumps(bundle, ensure_ascii=False, indent=2).encode(),
+            0o600,
+        )
         return self.result(
             "resume" if job["state"] == "attached" else "dispatch",
             ticket=job["ticket"],
@@ -980,14 +992,18 @@ class Desktop:
                     raise ContributorError("feedback produced no new source changes")
                 evidence = self.store.home / "jobs" / ticket
                 evidence.mkdir(parents=True, exist_ok=True, mode=0o700)
-                (evidence / "accepted-handoff.json").write_bytes(raw)
+                atomic_write(evidence / "accepted-handoff.json", raw, 0o600)
                 job["state"] = "validating"
                 self.store.save_desktop_job(job)
                 self.store.update(task["id"], "desktop_validating")
                 report = self.engine.validate(
                     repo, base, accepted, regression, job["data"]["base_sha"], deadline
                 )
-                (evidence / "validation-report.json").write_text(report.model_dump_json(indent=2))
+                atomic_write(
+                    evidence / "validation-report.json",
+                    report.model_dump_json(indent=2).encode(),
+                    0o600,
+                )
                 if not report.passed:
                     raise ValidationFailure(report.failure, cause_info=report.error)
                 self.store.update(
@@ -1036,12 +1052,11 @@ class Desktop:
                     f"conflict:{ticket}", kind="needs_attention", task=task["id"], reason=str(exc)
                 )
                 return self.result(reason=str(exc))
-            if publication_recoverable(exc) and current["status"] in {"validated", "publishing"} and current["data"].get(
+            if (isinstance(exc, RateLimited) or publication_recoverable(exc)) and current["status"] in {"validated", "publishing"} and current["data"].get(
                 "report", {}
             ).get("passed"):
-                self.store.update(task["id"], reason=str(exc), next_reconcile=time.time() + 600)
-                if isinstance(exc, RateLimited):
-                    self.store.set_meta("github_retry_after", str(time.time() + exc.seconds))
+                reconcile_delay = exc.seconds if isinstance(exc, RateLimited) else 600
+                self.store.update(task["id"], reason=str(exc), next_reconcile=time.time() + reconcile_delay)
                 return self.result(reason="verified publication will reconcile", task_id=task["id"])
             if current["status"] in {"validated", "publishing"}:
                 self.store.transition(task["id"], ("validated", "publishing"),

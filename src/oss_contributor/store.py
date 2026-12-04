@@ -66,19 +66,39 @@ class Store:
           CREATE TABLE IF NOT EXISTS memory_audit(
             id INTEGER PRIMARY KEY, task INTEGER NOT NULL, record_id TEXT NOT NULL,
             action TEXT NOT NULL, created REAL NOT NULL);
+          CREATE INDEX IF NOT EXISTS idx_tasks_status ON tasks(status);
+          CREATE INDEX IF NOT EXISTS idx_events_task ON events(task);
+          CREATE INDEX IF NOT EXISTS idx_desktop_jobs_state ON desktop_jobs(state);
+          CREATE INDEX IF NOT EXISTS idx_notifications_ack ON notifications(acknowledged);
+          CREATE INDEX IF NOT EXISTS idx_github_inbox_pending ON github_inbox(decision, task);
+          CREATE INDEX IF NOT EXISTS idx_model_calls_task ON model_calls(task);
+          CREATE INDEX IF NOT EXISTS idx_memory_audit_task ON memory_audit(task);
         """)
         # Pin legacy expiry once, only inside the current visible scope. Conditional
         # updates avoid replacing a concurrently refreshed record with our snapshot.
-        visible = self.visible_task_ids()
-        with self.db:
-            for row in self.db.execute("SELECT task,event,data,first_seen FROM feedback_memory").fetchall():
-                if row["task"] not in visible:
-                    continue
-                data = json.loads(row["data"])
-                if "expires_at" not in data:
-                    data["expires_at"] = row["first_seen"] + config.memory.ttl_days * 86400
-                    self.db.execute("UPDATE feedback_memory SET data=? WHERE task=? AND event=? AND data=?",
-                                    (json.dumps(data), row["task"], row["event"], row["data"]))
+        legacy_rows = self.db.execute(
+            "SELECT task,event,data,first_seen FROM feedback_memory "
+            "WHERE data NOT LIKE '%\"expires_at\"%'"
+        ).fetchall()
+        if legacy_rows:
+            visible = self.visible_task_ids()
+            with self.db:
+                for row in legacy_rows:
+                    if row["task"] not in visible:
+                        continue
+                    data = json.loads(row["data"])
+                    if "expires_at" not in data:
+                        data["expires_at"] = row["first_seen"] + config.memory.ttl_days * 86400
+                        self.db.execute(
+                            "UPDATE feedback_memory SET data=? WHERE task=? AND event=? AND data=?",
+                            (json.dumps(data), row["task"], row["event"], row["data"]),
+                        )
+
+    def __enter__(self) -> Store:
+        return self
+
+    def __exit__(self, *_args):
+        self.close()
 
     def close(self):
         self.db.close()
@@ -139,6 +159,7 @@ class Store:
                             "data": data,
                             "created": now,
                         },
+                        ensure_ascii=False,
                         default=str,
                     )
                     + "\n"
@@ -181,22 +202,24 @@ class Store:
         return {**dict(row), "data": json.loads(row["data"])}
 
     def tasks(self, statuses: tuple[str, ...] | None = None) -> list[dict]:
-        query = "SELECT id FROM tasks"
+        query = "SELECT * FROM tasks"
         args: tuple = ()
         if statuses:
             query += " WHERE status IN (" + ",".join("?" for _ in statuses) + ")"
             args = statuses
         return [
-            self.get(row[0]) for row in self.db.execute(query + " ORDER BY id", args).fetchall()
+            {**dict(row), "data": json.loads(row["data"])}
+            for row in self.db.execute(query + " ORDER BY id", args).fetchall()
         ]
 
     def update(self, task_id: int, status: str | None = None, **data):
-        task = self.get(task_id)
-        task["data"].update(data)
         with self.db:
+            task = self.get(task_id)
+            task["data"].update(data)
+            next_updated = max(time.time(), task["updated"] + 1e-6)
             self.db.execute(
                 "UPDATE tasks SET status=?,data=?,updated=? WHERE id=?",
-                (status or task["status"], json.dumps(task["data"]), time.time(), task_id),
+                (status or task["status"], json.dumps(task["data"]), next_updated, task_id),
             )
         self.event(task_id, status or task["status"], data)
 
@@ -213,11 +236,12 @@ class Store:
         """An observed terminal state or concurrent update must not be overwritten."""
         task = self.get(task_id)
         task["data"].update(data)
+        next_updated = max(time.time(), task["updated"] + 1e-6)
         with self.db:
             cursor = self.db.execute(
                 "UPDATE tasks SET status=?,data=?,updated=? WHERE id=? AND updated=? "
                 "AND status IN (" + ",".join("?" for _ in allowed) + ")",
-                (status, json.dumps(task["data"]), time.time(), task_id, task["updated"], *allowed),
+                (status, json.dumps(task["data"]), next_updated, task_id, task["updated"], *allowed),
             )
         if cursor.rowcount:
             self.event(task_id, status, data)

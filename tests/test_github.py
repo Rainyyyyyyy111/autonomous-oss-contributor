@@ -1,4 +1,5 @@
 import json
+import time
 
 import pytest
 
@@ -341,3 +342,54 @@ def test_reuses_existing_personal_fork_returned_under_another_name(monkeypatch):
     )
     assert gh.creates == 1
     assert any(path.startswith("repos/bot/previous-fork/git/") for path, _, _ in gh.mutations)
+
+
+def test_rate_limit_404_seconds_is_not_misclassified_as_missing_policy_or_ref(monkeypatch):
+    gh = GitHub()
+    monkeypatch.setattr(gh, "api", lambda *a, **kw: (_ for _ in ()).throw(RateLimited(404)))
+    with pytest.raises(RateLimited):
+        gh.optional_file("o/r", "AI_POLICY.md")
+
+
+def test_pr_state_ci_log_fetch_respects_deadline_and_before_read(monkeypatch):
+    gh = GitHub()
+    seen_timeout = []
+    before_read_calls = []
+    gh.before_read = lambda: before_read_calls.append(1)
+    responses = {
+        "repos/o/r/pulls/1": {
+            "html_url": "https://github.com/o/r/pull/1",
+            "state": "open",
+            "head": {"sha": "a" * 40},
+        },
+        "repos/o/r/issues/1/comments?per_page=100&page=1": [],
+        "repos/o/r/pulls/1/reviews?per_page=100&page=1": [],
+        "repos/o/r/pulls/1/comments?per_page=100&page=1": [],
+        "repos/o/r/commits/" + "a" * 40 + "/check-runs?per_page=100": {
+            "total_count": 1,
+            "check_runs": [
+                {
+                    "id": 9,
+                    "head_sha": "a" * 40,
+                    "status": "completed",
+                    "conclusion": "failure",
+                    "details_url": "https://github.com/o/r/actions/runs/555",
+                }
+            ],
+        },
+        "repos/o/r/commits/" + "a" * 40 + "/status?per_page=100": {"total_count": 0, "statuses": []},
+        "repos/o/r/actions/runs?head_sha=" + "a" * 40 + "&per_page=100": {"total_count": 0, "workflow_runs": []},
+        "repos/o/r/actions/runs/555": {"head_sha": "a" * 40, "conclusion": "failure"},
+    }
+    monkeypatch.setattr(gh, "api", lambda endpoint, **kw: responses[endpoint])
+
+    def fake_run(argv, **kw):
+        seen_timeout.append(kw.get("timeout"))
+        return CommandResult(argv=argv, code=0, output="AssertionError: boom\n")
+
+    monkeypatch.setattr(github_module, "run_command", fake_run)
+    with gh.bounded(time.monotonic() + 12):
+        state = gh.pr_state("o/r", 1)
+    assert len(before_read_calls) == 1
+    assert seen_timeout and 0 < seen_timeout[0] <= 12
+    assert state.events and state.events[0].kind == "ci"

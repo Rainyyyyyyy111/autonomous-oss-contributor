@@ -97,3 +97,17 @@ def test_evaluation_cli_does_not_load_live_configuration(frozen_report, monkeypa
     assert result.exit_code == 0, result.output
     assert json.loads(path.read_text())["metrics"]["cases"] == 14
     assert path.stat().st_mode & 0o777 == 0o600
+
+
+def test_resolve_image_ignores_docker_cli_warnings(monkeypatch):
+    from oss_contributor.models import CommandResult
+
+    sha = "sha256:" + "a" * 64
+    monkeypatch.setattr(
+        evaluation_module,
+        "run_command",
+        lambda *a, **kw: CommandResult(
+            argv=["docker"], code=0, output=f"WARNING: Docker context hint\n{sha}\n"
+        ),
+    )
+    assert evaluation_module.resolve_image("oss-contributor-runner:0.1") == sha
