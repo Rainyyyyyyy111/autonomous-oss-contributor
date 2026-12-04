@@ -27,6 +27,11 @@ class Issue(StrictModel):
     url: str = ""
     state: str = "open"
     labels: list[str] = []
+    author_association: str = ""
+    assigned_to_viewer: str | None = None
+    default_branch: str = ""
+    default_sha: str = ""
+    recent_fix_bases: list[str] = []
     comments: list[dict[str, Any]] = []
     conflicts: list[str] = []
     policy: str = ""
@@ -46,6 +51,7 @@ class Assessment(StrictModel):
 class Regression(StrictModel):
     content: str
     explanation: str
+    language: Literal["python", "javascript"] = "python"
 
 
 class Repair(StrictModel):
@@ -104,6 +110,7 @@ class PRState(StrictModel):
     url: str
     state: Literal["open", "closed", "merged"]
     head_sha: str
+    base_branch: str = ""
     body: str = ""
     events: list[ReviewEvent] = []
     feedback_history: list[ReviewEvent] = []

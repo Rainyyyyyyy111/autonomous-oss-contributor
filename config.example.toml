@@ -1,9 +1,12 @@
 # No repository is authorized until explicitly added below.
 timezone = "Asia/Singapore"
 codex_version = "0.140.0"
+# pypi_host_proxy_port = 8080  # Optional, trusted host HTTP CONNECT proxy on Docker Desktop.
 # model = "your available Codex model"  # otherwise use the account default
 
 [limits]
+# Opt in to uncapped attempts, model time and total open PRs. Publications keep their own limit.
+unlimited_capacity = false
 attempts_per_day = 3
 prs_per_day = 1
 task_seconds = 1800
@@ -11,6 +14,7 @@ finalization_seconds = 300  # capped at one third of the attempt; included in ta
 model_seconds_per_day = 7200
 revisions_per_pr = 2
 open_prs = 3
+open_prs_per_repo = 1
 max_files = 5
 max_lines = 200
 publication_recovery_attempts = 5
@@ -26,6 +30,9 @@ max_attempts = 3
 max_retries = 6
 max_elapsed_seconds = 15
 attempt_timeout_seconds = 5
+# Pinned source archives use a separate window with the same attempt and retry counts.
+archive_max_elapsed_seconds = 240
+archive_attempt_timeout_seconds = 120
 base_delay_seconds = 0.5
 max_delay_seconds = 2
 

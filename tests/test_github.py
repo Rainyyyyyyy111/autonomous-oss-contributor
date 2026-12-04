@@ -4,6 +4,7 @@ import time
 import pytest
 
 import oss_contributor.github as github_module
+from oss_contributor.config import ReviewByMerge
 from oss_contributor.github import GitHub
 from oss_contributor.models import CommandResult
 from oss_contributor.process import ContributorError, RateLimited
@@ -102,7 +103,7 @@ def test_description_update_refuses_intervening_changes(changed):
         client.update_pr_body("o/r", 1, "new", "a" * 40, "old")
 
 
-def check_adapter(checks, reviews=None, actions=None):
+def check_adapter(checks, reviews=None, actions=None, comments=None, merged_by=None):
     client = GitHub()
     calls = []
 
@@ -111,13 +112,18 @@ def check_adapter(checks, reviews=None, actions=None):
         if endpoint == "repos/o/r/pulls/1":
             return {
                 "head": {"sha": "a" * 40},
+                "base": {"ref": "main"},
                 "state": "open",
                 "html_url": "https://github.com/o/r/pull/1",
             }
         if "/reviews?" in endpoint:
             return reviews or []
+        if endpoint.startswith("repos/o/r/issues/1/comments?"):
+            return comments or []
         if "/comments?" in endpoint:
             return []
+        if endpoint == "repos/o/r/pulls/2":
+            return {"merged_at": "2026-11-26T01:00:00Z", "merged_by": {"login": merged_by}}
         if "/check-runs?" in endpoint:
             return {"check_runs": checks, "total_count": len(checks)}
         if "/status?" in endpoint:
@@ -128,6 +134,25 @@ def check_adapter(checks, reviews=None, actions=None):
 
     client.api = api
     return client, calls
+
+
+def test_specific_comment_requires_same_repo_merge_proof():
+    comment = {
+        "id": 18, "author_association": "CONTRIBUTOR", "user": {"login": "reviewer"},
+        "body": "Keep counting invalid extensions.", "updated_at": "2026-11-26T02:00:00Z",
+    }
+    another = {**comment, "id": 19}
+    policy = ReviewByMerge(repository="o/r", pull_request=1, comment=18, login="reviewer", merged_pull_request=2)
+    client, calls = check_adapter([], comments=[comment, another], merged_by="reviewer")
+    assert not client.pr_state("o/r", 1).events
+    client.review_by_merge = policy
+    assert [event.id for event in client.pr_state("o/r", 1).events] == [
+        "review:18:2026-11-26T02:00:00Z",
+    ]
+    assert calls.count("repos/o/r/pulls/2") == 1
+    client, _ = check_adapter([], comments=[comment], merged_by="another-user")
+    client.review_by_merge = policy
+    assert not client.pr_state("o/r", 1).events
 
 
 def test_ci_for_old_head_never_triggers_repair():
@@ -281,7 +306,7 @@ class PublishingGitHub(GitHub):
             return [self.pr] if self.pr else []
         if endpoint == "repos/o/r/pulls" and method == "POST":
             self.creates += 1
-            self.pr = {"number": 1, "html_url": "https://github.com/o/r/pull/1", "state": "open"}
+            self.pr = {"base": {"ref": data["base"]}, "number": 1, "html_url": "https://github.com/o/r/pull/1", "state": "open"}
             return self.pr
         if endpoint == "repos/o/r/pulls/1" and method == "PATCH":
             return self.pr
@@ -361,6 +386,7 @@ def test_pr_state_ci_log_fetch_respects_deadline_and_before_read(monkeypatch):
             "html_url": "https://github.com/o/r/pull/1",
             "state": "open",
             "head": {"sha": "a" * 40},
+            "base": {"ref": "main"},
         },
         "repos/o/r/issues/1/comments?per_page=100&page=1": [],
         "repos/o/r/pulls/1/reviews?per_page=100&page=1": [],

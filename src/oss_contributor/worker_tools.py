@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from .config import Config, Repository
+from .config import Config, RegressionPlacement, Repository, TestExpectationEdit
 from .errors import (
     Cancelled,
     ErrorInfo,
@@ -19,7 +20,7 @@ from .errors import (
 from .github import GitHub
 from .process import ContributorError
 from .retries import RetryPolicy, retry_read
-from .safety import check_regression
+from .safety import MAX_FILE, PROTECTED, check_regression, embedded_test, is_test, safe_path
 from .sandbox import DockerSandbox
 from .store import Store
 from .tool_guard import ToolGuard, ToolPolicy, ToolState, fingerprint
@@ -39,13 +40,19 @@ class WorkerTools:
         self.ticket = path.parent.name
         self.store = Store(Config(state_dir=path.parent.parent.parent))
         self.github = github if github is not None else GitHub()
-        self.factory = sandbox_factory or DockerSandbox
+        self.factory = sandbox_factory
         self.box: Any = None
+        self.pristine_test: str | None = None
         self.workspace = fingerprint({})
 
     @staticmethod
     def _worker_expires(job: dict) -> float:
         return min(job["expires"], job["data"].get("worker_expires", job["expires"]))
+
+    def _bookkeeping_lock(self):
+        job = self.store.desktop_job(self.ticket)
+        expires = self._worker_expires(job)
+        return self.store.lock(wait_seconds=max(0, expires - time.time()))
 
     def _job(self) -> dict:
         job = self.store.desktop_job(self.ticket)
@@ -84,23 +91,46 @@ class WorkerTools:
             "retry_policy", {"max_attempts": 1, "max_retries": 0},
         ))
 
-        def attempt(end):
-            previous_deadline = self.box.deadline if self.box is not None else None
-            if previous_deadline is not None and end is not None:
-                self.box.deadline = min(previous_deadline, end)
+        safe = name in {"repo_list", "repo_read", "repo_search", "repo_snapshot"}
+        # Waiting for the shared controller lock is bounded by the worker lease.
+        # Only repository I/O and retry delays consume the shorter safe-read window.
+        worker_deadline = time.monotonic() + max(0, self._worker_expires(job) - time.time())
+        accounting_seconds = 0.0
+
+        @contextmanager
+        def accounting_lock():
+            nonlocal accounting_seconds
+            started = time.monotonic()
             try:
-                return self._run_once(name, arguments, operation)
+                with self._bookkeeping_lock():
+                    yield
             finally:
-                if previous_deadline is not None:
-                    self.box.deadline = previous_deadline
+                accounting_seconds += time.monotonic() - started
+
+        def read_clock():
+            return time.monotonic() - accounting_seconds
+
+        def attempt(end):
+            def execute():
+                box = self.box
+                if safe and box is not None:
+                    box.read_deadline = min(worker_deadline, end + accounting_seconds)
+                try:
+                    return operation()
+                finally:
+                    if safe and box is not None:
+                        box.read_deadline = None
+
+            return self._run_once(name, arguments, execute, accounting_lock)
 
         try:
-            return retry_read(attempt, safe=name in {"repo_list", "repo_read", "repo_search", "repo_snapshot"},
-                              policy=policy, reserve=lambda: self._reserve_retry(policy),
-                              deadline=time.monotonic() + max(0, self._worker_expires(job) - time.time()),
-                              check=self._job, on_error=self._remember_error)
+            return retry_read(attempt, safe=safe,
+                              policy=policy, reserve=lambda: self._reserve_retry(policy, accounting_lock),
+                              deadline=worker_deadline,
+                              check=self._job, on_error=lambda info: self._remember_error(info, accounting_lock),
+                              clock=read_clock)
         except FatalOperationError as exc:
-            with self.store.lock():
+            with self._bookkeeping_lock():
                 current = self.store.desktop_job(self.ticket)
                 if current["state"] not in {"complete", "failed"}:
                     current["state"] = "cancelling"
@@ -111,43 +141,44 @@ class WorkerTools:
                                   task=current["task"], error=classify_error(exc).model_dump(mode="json"))
             raise
 
-    def _remember_error(self, info: ErrorInfo):
-        with self.store.lock():
+    def _remember_error(self, info: ErrorInfo, accounting_lock=None):
+        with (accounting_lock or self._bookkeeping_lock)():
             self._guard(self.store.desktop_job(self.ticket)).record_error(info)
             if info.action == "pause":
                 self.store.pause("worker authentication or quota blocked")
             if info.retry_after_seconds is not None:
                 self.store.set_meta("github_retry_after", str(time.time() + info.retry_after_seconds))
 
-    def _reserve_retry(self, policy: RetryPolicy):
-        with self.store.lock():
+    def _reserve_retry(self, policy: RetryPolicy, accounting_lock=None):
+        with (accounting_lock or self._bookkeeping_lock)():
             return self._guard(self._job()).reserve_retry(policy)
 
-    def _run_once(self, name: str, arguments, operation):
-        with self.store.lock():
+    def _run_once(self, name: str, arguments, operation, accounting_lock):
+        with accounting_lock():
             self._guard(self._job()).begin(name, arguments, self.workspace)
         try:
             result = operation()
         except (ContributorError, ValueError, TypeError, OSError):
-            self._finish(name, None, False)
+            self._finish(name, None, False, accounting_lock)
             raise
-        self._finish(name, result, True)
+        self._finish(name, result, True, accounting_lock)
+        self._job()  # A successful read may have waited for bookkeeping past a pause or expiry.
         return result
 
-    def _finish(self, name: str, result, success: bool):
+    def _finish(self, name: str, result, success: bool, accounting_lock):
         # Read-only tools cannot change the workspace; mutating calls get a real snapshot.
         if self.box is not None and name in {
             "workspace_open", "repo_apply", "regression_write", "sandbox_exec", "repo_install",
-            "repo_restore_prior",
+            "repo_restore_prior", "regression_embed",
         }:
             try:
                 self.workspace = fingerprint(self.box.snapshot())
             except (ContributorError, ValueError, TypeError, OSError):
-                with self.store.lock():
+                with self._bookkeeping_lock():
                     self._guard(self.store.desktop_job(self.ticket)).stop(
                         "tool guard: workspace observation unavailable"
                     )
-        with self.store.lock():
+        with accounting_lock():
             job = self.store.desktop_job(self.ticket)
             guard = self._guard(job)
             if guard.state.blocked:
@@ -156,6 +187,15 @@ class WorkerTools:
 
     def __enter__(self):
         try:
+            # The App can start a chat while its coordinator is still attaching it.
+            while True:
+                job = self.store.desktop_job(self.ticket)
+                if job["state"] != "dispatching" or self.store.meta("paused"):
+                    break
+                remaining = self._worker_expires(job) - time.time()
+                if remaining <= 0 or job["data"].get("thread_stopped"):
+                    break
+                time.sleep(min(0.25, remaining))
             def open_workspace():
                 job = self._job()
                 repo = Repository.model_validate(job["data"]["repository"])
@@ -171,7 +211,14 @@ class WorkerTools:
                         files = self.github.snapshot(repo.name, job["data"]["base_sha"])
                 else:
                     files = self.github.snapshot(repo.name, job["data"]["base_sha"])
-                self.box = self.factory(repo, files, deadline)
+                if job["data"].get("regression_placement"):
+                    self.pristine_test = files[job["data"]["test_expectation_edit"]["path"]]
+                if self.factory is None:
+                    self.box = DockerSandbox(
+                        repo, files, deadline, host_proxy_port=job["data"].get("pypi_host_proxy_port"),
+                    )
+                else:
+                    self.box = self.factory(repo, files, deadline)
                 self.box.__enter__()
                 return None
 
@@ -202,17 +249,49 @@ class WorkerTools:
                 return self.box.snapshot()
             if name == "repo_restore_prior" and arguments == {}:
                 return self.box.apply(self._job()["data"]["prior_changes"])
-            if name == "regression_write" and set(arguments) == {"content"}:
-                job = self._job()
+            if name == "regression_embed" and set(arguments) == {"content", "original"}:
+                job = self._job()["data"]
+                if not job.get("regression_placement") or self.pristine_test is None:
+                    raise PermissionDenied("no embedded regression is authorized")
+                edit = TestExpectationEdit.model_validate(job["test_expectation_edit"])
+                placement = RegressionPlacement.model_validate(job["regression_placement"])
+                content, original = arguments["content"], arguments["original"]
+                if not isinstance(content, str) or len(content.encode()) > MAX_FILE or not isinstance(original, bool):
+                    raise InvalidArguments("invalid embedded regression content or mode")
+                safe_path(edit.path)
+                if PROTECTED.search(edit.path) or not is_test(edit.path):
+                    raise PermissionDenied("embedded regression path is protected or not a test")
+                red_test = embedded_test(self.pristine_test, content, edit, placement)
+                changes: dict[str, str | None] = {edit.path: red_test if original else content}
+                if job["regression_path"] in self.box.bridge("list"):
+                    changes[job["regression_path"]] = None
+                return self.box.apply(changes)
+            if name == "regression_write" and set(arguments) in ({"content"}, {"content", "path"}):
+                job = self._job()["data"]
+                if job.get("regression_placement"):
+                    raise PermissionDenied("this revision uses an embedded regression")
                 content = arguments["content"]
-                check_regression(content)
-                path = job["data"]["regression_path"]
-                previous = self.box.snapshot().get(path)
-                prior = job["data"]["prior_changes"].get(path)
+                if not isinstance(content, str) or len(content.encode()) > MAX_FILE:
+                    raise InvalidArguments("invalid regression content")
+                allowed_paths = [job["regression_path"]]
+                if javascript_path := job.get("javascript_regression_path"):
+                    allowed_paths.append(javascript_path)
+                path = arguments.get("path", job["regression_path"])
+                if path not in allowed_paths or path in self.box.files:
+                    raise PermissionDenied("regression path is not reserved for this ticket")
+                if "corrected_regression" in job and content != job["corrected_regression"]:
+                    raise PermissionDenied("operator-corrected regression must remain unchanged")
+                check_regression(content, path=path)
+                workspace = self.box.snapshot()
+                if any(candidate != path and candidate in workspace and candidate not in self.box.files
+                       for candidate in allowed_paths):
+                    raise PermissionDenied("only one reserved regression may be written")
+                previous = workspace.get(path)
+                prior = job["prior_changes"].get(path)
                 if (previous is not None and previous != content) or (prior and prior != content):
                     raise PermissionDenied("original regression must remain unchanged")
                 return self.box.apply({path: content})
-            if name in {"repo_snapshot", "repo_restore_prior", "regression_write"}:
+            if name in {"repo_snapshot", "repo_restore_prior", "regression_write", "regression_embed"}:
                 raise InvalidArguments("invalid arguments for worker tool")
             if name not in {"repo_list", "repo_read", "repo_search", "repo_apply", "sandbox_exec"}:
                 raise PermissionDenied("tool not in native worker allowlist")

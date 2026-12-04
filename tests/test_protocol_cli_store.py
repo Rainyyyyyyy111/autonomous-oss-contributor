@@ -1,12 +1,13 @@
 import io
 import json
+import os
 import sys
 from types import SimpleNamespace
 
 import pytest
 from typer.testing import CliRunner
 
-from oss_contributor.cli import app
+from oss_contributor.cli import app, main
 from oss_contributor.codex import RPC, strict_schema, tools
 from oss_contributor.config import load_config
 from oss_contributor.models import Assessment
@@ -94,6 +95,38 @@ def test_cli_init_status_pause_resume_inspect(tmp_path):
     assert runner.invoke(app, ["resume", "-c", str(path)]).exit_code == 0
     assert not json.loads(runner.invoke(app, ["status", "-c", str(path)]).stdout)["paused"]
     assert runner.invoke(app, ["run", "-c", str(path)]).exit_code != 0
+
+
+def test_cli_rejects_unknown_timezone_before_creating_state(tmp_path, monkeypatch, capsys):
+    path = tmp_path / "config.toml"
+    state = tmp_path / "state"
+    path.write_text(f'state_dir = {json.dumps(str(state))}\ntimezone = "Australia/Sydny"\n')
+    monkeypatch.setattr(sys, "argv", ["oss-contributor", "status", "-c", str(path)])
+
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+
+    assert exit_info.value.code == 1
+    assert "unknown IANA time zone" in capsys.readouterr().err
+    assert not state.exists()
+
+
+def test_cli_config_creation_can_retry_after_write_failure(tmp_path, monkeypatch):
+    path = tmp_path / "config.toml"
+    runner = CliRunner()
+
+    def fail_sync(fd):
+        raise OSError("simulated filesystem error")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "fsync", fail_sync)
+        result = runner.invoke(app, ["init", "-c", str(path)])
+
+    assert isinstance(result.exception, OSError)
+    assert list(tmp_path.iterdir()) == []
+    assert runner.invoke(app, ["init", "-c", str(path)]).exit_code == 0
+    assert path.stat().st_mode & 0o777 == 0o600
+    assert not load_config(path).repositories
 
 
 def test_store_unique_issue_and_exclusive_worker_lock(rig):

@@ -176,11 +176,16 @@ class NotificationWatcher:
             targets = self.targets()
             if not targets:
                 return {"state": "idle", "decisions": []}
-            # Retry persisted observations even when the next feed request returns 304.
-            sweep = now - float(self.store.meta("github_notifications_last_sweep", "0")) >= self.config.discovery.watch_seconds
-            decisions = self.observe(targets, sweep=sweep)
-            if sweep:
-                self.store.set_meta("github_notifications_last_sweep", str(time.time()))
+            # Feed ingestion can proceed without holding the worker lock for a
+            # sequence of PR reads. Pending observations survive the repair.
+            triage = not self.store.desktop_jobs()
+            decisions = []
+            if triage:
+                last_sweep = float(self.store.meta("github_notifications_last_sweep", "0"))
+                sweep = now - last_sweep >= self.config.discovery.watch_seconds
+                decisions = self.observe(targets, sweep=sweep)
+                if sweep:
+                    self.store.set_meta("github_notifications_last_sweep", str(time.time()))
             if now < float(self.store.meta("github_notifications_next_poll", "0")):
                 return {"state": "waiting", "decisions": decisions}
             since = self.store.meta("github_notifications_since") or (
@@ -215,7 +220,8 @@ class NotificationWatcher:
                     "github_notifications_error_info": "",
                 }.items():
                     self.store.db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)", (key, value))
-            decisions += self.observe(targets)
+            if triage:
+                decisions += self.observe(targets)
             return {"state": "not_modified" if batch.not_modified else "polled", "decisions": decisions}
         except RateLimited as exc:
             self.store.set_meta("github_notifications_error_info", classify_error(exc).model_dump_json())

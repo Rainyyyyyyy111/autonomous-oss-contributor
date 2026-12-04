@@ -9,23 +9,34 @@ from contextlib import nullcontext
 
 from .accounting import Accounting, finalization_reserve, provenance
 from .codex import Codex
-from .config import Config, Repository
+from .config import Config, RegressionPlacement, Repository, TestExpectationEdit
 from .errors import Cancelled, ValidationFailure, classify_error, publication_recoverable
 from .github import GitHub
+from .javascript import NODE_REPORTER, check_javascript_report, javascript_regression_argv
 from .learning import LearningMemory
 from .models import (
     ACKNOWLEDGEMENT,
     FEEDBACK_GUIDANCE,
     Assessment,
+    CommandResult,
     FeedbackPlan,
     Issue,
     Regression,
     Repair,
     ValidationReport,
 )
+from .preflight import maintainer_reason, requested_branch, scope_reason
 from .process import ContributorError, PublicationConflict, QuotaExhausted, RateLimited
 from .retries import RetryBudget
-from .safety import check_regression, eligibility, validate_changes
+from .reviewed_revision import sha256
+from .safety import (
+    CLAIM_CONFLICT,
+    JAVASCRIPT_SUFFIXES,
+    check_regression,
+    eligibility,
+    embedded_test,
+    validate_changes,
+)
 from .sandbox import DockerSandbox
 from .selection import Selector
 from .store import Store
@@ -54,7 +65,9 @@ def merged(base: dict[str, str], changes: dict[str, str | None]) -> dict[str, st
     return result
 
 
-def regression_argv(path: str) -> list[str]:
+def regression_argv(path: str, *additional: str) -> list[str]:
+    if path.endswith(JAVASCRIPT_SUFFIXES):
+        return javascript_regression_argv(path)
     return [
         "python",
         "-m",
@@ -63,6 +76,7 @@ def regression_argv(path: str) -> list[str]:
         "-o",
         "addopts=",
         path,
+        *additional,
         "--junitxml=/tmp/oss-regression.xml",
     ]
 
@@ -95,6 +109,18 @@ def check_junit(sandbox, expect_failure: bool):
         raise ValidationFailure("regression assertions still fail")
 
 
+def check_regression_result(sandbox, result: CommandResult, *, expect_failure: bool):
+    if result.argv[0] == "node":
+        check_javascript_report(result, expect_failure=expect_failure)
+        return
+    if result.code != int(expect_failure):
+        raise ValidationFailure(
+            "regression must fail with pytest exit 1 on original source" if expect_failure
+            else "regression did not pass after applying the fix"
+        )
+    check_junit(sandbox, expect_failure=expect_failure)
+
+
 class Engine:
     def __init__(self, config: Config, store: Store, github=None, codex=None, sandbox_factory=None):
         self.config, self.store = config, store
@@ -105,6 +131,8 @@ class Engine:
         self.selector = Selector(store)
         self.github = github if github is not None else GitHub(config.timezone)
         if isinstance(self.github, GitHub):
+            self.github.assignment_for = config.assignment_for
+            self.github.review_by_merge = config.review_by_merge
             self.github.before_write = self.ensure_unpaused
             self.github.before_read = self.ensure_unpaused
             self.github.retry_policy = config.limits.retries
@@ -117,17 +145,24 @@ class Engine:
         self.cleanup_needed = sandbox_factory is None
         if sandbox_factory is None:
             self.sandbox = lambda repo, files, deadline: DockerSandbox(
-                repo, files, deadline, owner=self.owner
+                repo, files, deadline, owner=self.owner,
+                host_proxy_port=config.pypi_host_proxy_port,
             )
         else:
             self.sandbox = sandbox_factory
 
-    def discover(self):
-        candidates = self.github.discover(self.config.discovery)
+    def discover(self, repository: str | None = None):
+        repos = self.config.repositories
+        if repository is not None:
+            target = self.config.repository(repository)
+            if target is None:
+                raise ContributorError("repository is outside the configured allowlist")
+            repos = [target]
+        candidates = self.github.discover(self.config.discovery) if repository is None else []
         for raw in candidates:
             self.store.candidate(raw["fullName"].lower(), raw)
         # Search is a source of candidates, never authorization.
-        for repo in self.config.repositories:
+        for repo in repos:
             self.store.candidate(repo.name.lower(), {"allowlisted": True})
             for evidence in self.github.issue_candidates(
                 repo.name, self.config.discovery.issues_per_repo,
@@ -143,8 +178,18 @@ class Engine:
                 task = self.store.db.execute(
                     "SELECT id FROM tasks WHERE repo=? AND issue=?", (repo.name.lower(), number),
                 ).fetchone()
-                self.store.discovery_evidence(task[0], evidence)
-        self.store.set_meta("last_discovery", str(time.time()))
+                task_id = task[0]
+                assigned_login = self.config.assignment_for(repo.name, number)
+                if repository is not None and assigned_login:
+                    current = self.store.get(task_id)
+                    if current["status"] == "skipped" and current["data"].get("reason") == CLAIM_CONFLICT:
+                        issue = self.github.issue(repo.name, number)
+                        if ((issue.assigned_to_viewer or "").lower() == assigned_login.lower()
+                                and not eligibility(issue, repo)):
+                            self.store.update(task_id, "queued", reason="")
+                self.store.discovery_evidence(task_id, evidence)
+        if repository is None:
+            self.store.set_meta("last_discovery", str(time.time()))
         self.store.event(
             None,
             "discovery",
@@ -157,7 +202,7 @@ class Engine:
             raise ContributorError("paused by user")
         deadline = min(deadline, self.worker_deadline) if self.worker_deadline is not None else deadline
         day = self.store.day()
-        available = self.config.limits.model_seconds_per_day - self.store.usage(day)["model_seconds"]
+        available = self.config.limits.model_time_limit - self.store.usage(day)["model_seconds"]
         budget = min(deadline - time.monotonic(), available)
         if budget < 1 or not self.store.reserve("model_seconds", budget, day=day):
             raise ContributorError("daily model execution budget exhausted")
@@ -199,6 +244,18 @@ class Engine:
             if t["status"] != "needs_attention" or t["data"].get("pr")
         ]
 
+    def daily_open_limit_reached(self, active: list[dict]) -> bool:
+        return sum(not t["data"].get("extra_request") for t in active) >= self.config.limits.open_pr_limit
+
+    def repository_open_limit_reached(self, repo: str, active: list[dict]) -> bool:
+        return sum(t["repo"] == repo for t in active) >= self.config.limits.open_prs_per_repo
+
+    def publication_available(self, task: dict) -> bool:
+        if request_id := task["data"].get("extra_request"):
+            return (self.store.has_extra_reservation(task["id"])
+                    or self.store.extra_request(request_id)["available"] > 0)
+        return self.store.usage()["publications"] < self.config.limits.prs_per_day
+
     def ensure_unpaused(self):
         if self.store.meta("paused"):
             raise Cancelled("worker is paused")
@@ -235,45 +292,78 @@ class Engine:
         path: str,
         sha: str,
         deadline: float,
+        *,
+        expectation_edit: TestExpectationEdit | None = None,
+        regression_placement: RegressionPlacement | None = None,
     ) -> ValidationReport:
         final = merged(base, changes)
-        accepted, added, removed = validate_changes(base, final, path, self.config.limits)
+        accepted, added, removed = validate_changes(
+            base, final, path, self.config.limits, expectation_edit=expectation_edit,
+            regression_placement=regression_placement,
+        )
+        if regression_placement:
+            if expectation_edit is None:
+                raise ValidationFailure("embedded regression anchor is required")
+            test_path = expectation_edit.path
+            red_test = embedded_test(base[test_path], final[test_path], expectation_edit, regression_placement)
+            nodes = [f"{test_path}::{expectation_edit.class_name}::{name}" for name in regression_placement.methods]
+        else:
+            test_path, red_test, nodes = path, final[path], [path]
+        argv = regression_argv(*nodes)
         report = ValidationReport(base_sha=sha, files=list(accepted), added=added, removed=removed)
         try:
             with self.sandbox(repo, base, deadline) as clean:
                 self.baseline(clean, repo, report)
-                clean.apply({path: final[path]})
-                red = clean.command(regression_argv(path))
+                # Grimp writes graph data and cache metadata when the upstream contract
+                # checks run. Recognize only cache files also produced by pristine tests.
+                baseline_cache = {
+                    p for p in clean.snapshot() if p not in base and p.startswith(".grimp_cache/")
+                    and (p.endswith(".json") or p in {".grimp_cache/.gitignore", ".grimp_cache/CACHEDIR.TAG"})
+                }
+                clean.apply({test_path: red_test})
+                red = clean.command(argv)
                 report.commands.append(red)
-                if red.code != 1:
-                    raise ValidationFailure(
-                        "regression must fail with pytest exit 1 on original source"
-                    )
-                check_junit(clean, expect_failure=True)
+                check_regression_result(clean, red, expect_failure=True)
                 clean.apply(accepted)
-                green = clean.command(regression_argv(path))
+                for changed_path, content in accepted.items():
+                    if content is not None and changed_path.endswith(JAVASCRIPT_SUFFIXES):
+                        syntax = clean.command(["node", "--check", f"./{changed_path}"])
+                        report.commands.append(syntax)
+                        if syntax.code:
+                            raise ValidationFailure(f"Node.js syntax check failed: {changed_path}")
+                green = clean.command(argv)
                 report.commands.append(green)
-                if green.code:
-                    raise ValidationFailure("regression did not pass after applying the fix")
-                check_junit(clean, expect_failure=False)
+                check_regression_result(clean, green, expect_failure=False)
                 for argv in repo.tests + repo.checks:
                     result = clean.command(argv)
                     report.commands.append(result)
                     if result.code:
                         raise ValidationFailure("existing tests/checks failed after fix")
                 after = clean.snapshot()
+                for cache_path in baseline_cache:
+                    after.pop(cache_path, None)
                 # Untracked caches are ignored by the bridge, never source/test mutations.
-                validated, _, _ = validate_changes(base, after, path, self.config.limits)
+                validated, _, _ = validate_changes(
+                    base, after, path, self.config.limits, expectation_edit=expectation_edit,
+                    regression_placement=regression_placement,
+                )
                 if validated != accepted:
                     raise ValidationFailure("validation mutated the candidate patch")
             report.passed = True
-            report.evidence_digest = self.validation_digest(repo, sha, accepted, path)
+            report.evidence_digest = self.validation_digest(
+                repo, sha, accepted, path, expectation_edit=expectation_edit,
+                regression_placement=regression_placement,
+            )
         except ContributorError as exc:
             report.failure = str(exc)
             report.error = classify_error(exc)
         return report
 
-    def validation_digest(self, repo: Repository, sha: str, changes: dict, path: str) -> str:
+    def validation_digest(
+        self, repo: Repository, sha: str, changes: dict, path: str, *,
+        expectation_edit: TestExpectationEdit | None = None,
+        regression_placement: RegressionPlacement | None = None,
+    ) -> str:
         """Bind controller evidence to its inputs; this is not a worker attestation."""
         inputs = {
             "validator": "independent-red-green-v1",
@@ -284,7 +374,38 @@ class Engine:
             "max_files": self.config.limits.max_files,
             "max_lines": self.config.limits.max_lines,
         }
+        if path.endswith(JAVASCRIPT_SUFFIXES):
+            inputs["node_reporter"] = sha256(NODE_REPORTER)
+        if expectation_edit:
+            inputs["test_expectation_edit"] = expectation_edit.model_dump()
+        if regression_placement:
+            inputs["regression_placement"] = regression_placement.model_dump()
         return hashlib.sha256(json.dumps(inputs, sort_keys=True).encode()).hexdigest()
+
+    def repair_base(self, issue: Issue, repo: Repository, *, expected: str | None = None,
+                    new_issue: bool = True) -> tuple[str, str]:
+        reason = eligibility(issue, repo) or maintainer_reason(issue)
+        if not reason and new_issue:
+            reason = scope_reason(issue)
+        if reason:
+            raise PublicationConflict(reason)
+        target = requested_branch(issue)
+        branch, sha = self.github.base(repo.name, target or issue.default_branch or None)
+        if expected is not None and branch != expected:
+            raise PublicationConflict("contribution branch changed since the repair was admitted")
+        history = issue.recent_fix_bases
+        if new_issue and not target and len(history) >= 2 and len(set(history)) == 1 and branch != history[0]:
+            raise PublicationConflict("recent external fixes consistently target another branch")
+        if issue.default_sha and (branch != issue.default_branch or sha != issue.default_sha):
+            # Apply both sets of policy restrictions; use the chosen target's template.
+            policy, issue.pr_template = self.github.contribution_files(repo.name, sha)
+            issue.policy = "\n".join((issue.policy, policy))
+            reason = eligibility(issue, repo)
+            if reason:
+                raise PublicationConflict(reason)
+            if (requested_branch(issue) or branch) != branch:
+                raise PublicationConflict("policy on the target branch requests another branch")
+        return branch, sha
 
     def process(self, task: dict, revision_events: list | None = None):
         deadline = time.monotonic() + self.config.limits.task_seconds
@@ -314,6 +435,8 @@ class Engine:
 
     def _process(self, task: dict, revision_events: list | None, deadline: float):
         self.ensure_task_scope(task)
+        if task["data"].get("extra_request"):
+            return  # Explicit requests and their revisions use the native coordinator.
         task_id, name, number = task["id"], task["repo"], task["issue"]
         repo = self.config.repository(name)
         if repo is None:
@@ -325,34 +448,37 @@ class Engine:
             if not self.selector.evaluate(task)["ready"]:
                 return
             active = self.active()
-            if len(active) >= self.config.limits.open_prs or any(t["repo"] == name for t in active):
+            if self.daily_open_limit_reached(active) or self.repository_open_limit_reached(name, active):
                 return
         issue = self.github.issue(name, number)
         if revision:
             own_url = task["data"]["pr"]["url"]
             issue.conflicts = [c for c in issue.conflicts if own_url not in c]
-        reason = eligibility(issue, repo)
-        if reason:
-            self.store.update(task_id, "needs_attention" if revision else "skipped", reason=reason)
+        try:
+            branch, sha = self.repair_base(issue, repo, expected=task["data"].get("base_branch"),
+                                           new_issue=not revision)
+        except PublicationConflict as exc:
+            self.store.update(task_id, "needs_attention" if revision else "skipped", reason=str(exc))
             return
         if revision and task["data"].get("revisions", 0) >= self.config.limits.revisions_per_pr:
             self.store.update(task_id, "needs_attention", reason="revision limit reached")
             return
         if not revision and not self.store.reserve("attempts"):
             return
-        self.store.update(task_id, "revising" if revision else "running", issue=issue.model_dump())
+        self.store.update(
+            task_id, "revising" if revision else "running", issue=issue.model_dump(), base_branch=branch
+        )
         learning_context = "\nHistorical feedback checklist:\n" + json.dumps(
             self.learning.context(name), ensure_ascii=False,
         )
         report = None
         try:
-            branch, sha = self.github.base(name)
             base = self.github.snapshot(name, sha)
             path = (
                 task["data"]["regression_path"]
                 if revision else f"tests/test_oss_regression_{number}.py"
             )
-            if path in base:
+            if revision and path in base:
                 raise ContributorError("reserved regression path already exists upstream")
             with self.sandbox(repo, base, min(deadline, self.worker_deadline or deadline)) as worker:
                 report = ValidationReport(base_sha=sha)
@@ -363,6 +489,8 @@ class Engine:
                     worker.apply(prior)
                     regression_content = prior[path]
                     remote = self.github.pr_state(name, task["data"]["pr"]["number"])
+                    if remote.base_branch != branch:
+                        raise PublicationConflict("existing PR target branch changed")
                     plan = self.model(
                         FeedbackPlan,
                         FEEDBACK_GUIDANCE + learning_context + "\n" + json.dumps({
@@ -401,9 +529,11 @@ class Engine:
                         return
                     regression = self.model(
                         Regression,
-                        f"Produce one NEW pytest regression file at {path}. It must import and test the real package, "
-                        "contain meaningful assertions, fail with AssertionError on the original code, and not "
-                        "modify source, environment, harness, filesystem or configuration.\n"
+                        f"Produce one NEW regression. Use pytest at {path} for Python, "
+                        f"or set language=javascript and use node:test and node:assert at {path[:-3]}.test.cjs. "
+                        "It must load and test real project source, "
+                        "contain meaningful assertions and fail with AssertionError on the original code. "
+                        "Preserve source, environment, harness and configuration.\n"
                         + learning_context + "\n"
                         + json.dumps(
                             {"issue": issue.model_dump(), "assessment": assessment.model_dump()},
@@ -412,20 +542,20 @@ class Engine:
                         worker,
                         deadline,
                     )
-                    check_regression(regression.content)
+                    if regression.language == "javascript":
+                        path = path[:-3] + ".test.cjs"
+                    if path in base:
+                        raise ContributorError("reserved regression path already exists upstream")
+                    check_regression(regression.content, path=path)
                     regression_content = regression.content
                     worker.apply({path: regression_content})
                     red = worker.command(regression_argv(path))
                     report.commands.append(red)
-                    if red.code != 1:
-                        raise ContributorError(
-                            "unable to reproduce target bug with an assertion failure"
-                        )
-                    check_junit(worker, expect_failure=True)
+                    check_regression_result(worker, red, expect_failure=True)
                 feedback = [event.model_dump() for event in revision_events or []]
                 repair = self.model(
                     Repair,
-                    "Fix only this small bug in Python source. Do not change any test or configuration. "
+                    "Fix only this small bug in Python or JavaScript source. Preserve tests and configuration. "
                     "Use repo_apply to edit and sandbox_exec to investigate in the offline container. "
                     "Write a concise factual summary (one or two sentences) and root cause (one sentence); "
                     "keep command logs and process assurances out of these fields. "
@@ -574,6 +704,8 @@ class Engine:
                 reason="maintainer decision recorded",
             )
             return
+        if remote.base_branch != data["base_branch"]:
+            raise PublicationConflict("existing PR target branch changed")
         if remote.head_sha != pr["head_sha"]:
             raise PublicationConflict("PR Head changed before description update")
         pending = set(data["pending_events"])
@@ -624,12 +756,12 @@ class Engine:
         if (
             not data.get("pr")
             and not data.get("publication_reserved")
-            and self.store.usage()["publications"] >= self.config.limits.prs_per_day
+            and not self.publication_available(task)
         ):
             self.store.update(
                 task_id,
                 "validated",
-                reason="daily publication limit reached",
+                reason="publication limit reached for this request" if data.get("extra_request") else "daily publication limit reached",
                 next_reconcile=time.time() + 600,
             )
             return
@@ -642,34 +774,66 @@ class Engine:
         # A PR may already exist after a create-before-save interruption.
         branch_name = f"oss-contributor/issue-{task['issue']}"
         remote = self.github.find_pr(task["repo"], branch_name)
+        extra_reserved = bool(data.get("extra_request")) and self.store.has_extra_reservation(task_id)
+        if remote and data.get("extra_request") and not own_url and not extra_reserved:
+            raise PublicationConflict("existing PR predates this extra request; cannot count it as a new PR")
+        reviewed = data.get("reviewed_revision")
+        if reviewed:
+            if (reviewed["digest"] != self.config.reviewed_revision_sha256 or not remote
+                    or remote["number"] != data["pr"]["number"] or reviewed["old_head"] != data["pr"]["head_sha"]):
+                raise PublicationConflict("reviewed publication authorization or PR identity changed")
         if remote and remote["state"] != "open":
+            if extra_reserved and not own_url:
+                observed = self.github.pr_state(task["repo"], remote["number"])
+                if observed.base_branch != data.get("base_branch") or observed.state not in {"merged", "closed"}:
+                    raise PublicationConflict("unable to confirm terminal PR identity during extra request recovery")
+                self.store.update(task_id, observed.state, pr={
+                    "number": observed.number, "url": observed.url, "head_sha": observed.head_sha,
+                }, reason="terminal PR confirmed after interrupted publication")
+                return
             self.store.update(
                 task_id, "closed", reason="existing PR was closed; no replacement will be created"
             )
             return
-        if remote and data.get("publication_reserved"):
+        if remote and (data.get("publication_reserved") or extra_reserved):
             fresh.conflicts = [c for c in fresh.conflicts if remote["html_url"] not in c]
-        reason = eligibility(fresh, repo)
-        if reason:
-            raise PublicationConflict(f"pre-publication check: {reason}")
+        if not data.get("base_branch"):
+            raise PublicationConflict("validated task has no recorded target branch")
+        base_branch, latest_sha = self.repair_base(
+            fresh, repo, expected=data["base_branch"], new_issue=not data.get("pr")
+        )
+        if reviewed and latest_sha != data["base_sha"]:
+            raise PublicationConflict("reviewed revision base advanced before publication")
+        if remote and remote["base"]["ref"] != base_branch:
+            raise PublicationConflict("existing PR target branch changed")
+        expectation_edit = self.config.expectation_edit_for(
+            task["repo"], task["issue"], (data.get("pr") or {}).get("number"),
+        )
+        if (expectation_edit.model_dump() if expectation_edit else None) != data.get("test_expectation_edit"):
+            raise PublicationConflict("existing test authorization changed since verification")
+        placement = self.config.placement_for(task["repo"], task["issue"], (data.get("pr") or {}).get("number"))
+        if (placement.model_dump() if placement else None) != data.get("regression_placement"):
+            raise PublicationConflict("embedded regression authorization changed since verification")
+        expected_digest = self.validation_digest(
+            repo, data["base_sha"], data["changes"], data["regression_path"],
+            expectation_edit=expectation_edit,
+            regression_placement=placement,
+        )
         if data.get("publication_kind") == "description":
             if (data["report"].get("base_sha") != data["base_sha"]
-                or data["report"].get("evidence_digest") != self.validation_digest(
-                    repo, data["base_sha"], data["changes"], data["regression_path"])):
+                or data["report"].get("evidence_digest") != expected_digest):
                 raise PublicationConflict("description update requires matching validation evidence")
             self._publish_description(task)
             return
-        base_branch, latest_sha = self.github.base(task["repo"])
-        expected_digest = self.validation_digest(
-            repo, data["base_sha"], data["changes"], data["regression_path"]
-        )
         if (latest_sha != data["base_sha"]
             or data["report"].get("base_sha") != data["base_sha"]
             or data["report"].get("evidence_digest") != expected_digest):
             latest = self.github.snapshot(task["repo"], latest_sha)
             self.ensure_patch_fits(latest, data)
             report = self.validate(
-                repo, latest, data["changes"], data["regression_path"], latest_sha, deadline
+                repo, latest, data["changes"], data["regression_path"], latest_sha, deadline,
+                expectation_edit=expectation_edit,
+                regression_placement=placement,
             )
             if not report.passed:
                 self.store.update(task_id, last_attempt_report=report.model_dump())
@@ -685,10 +849,13 @@ class Engine:
             )
             task = self.store.get(task_id)
             data = task["data"]
-            if self.github.base(task["repo"])[1] != latest_sha:
+            if self.github.base(task["repo"], base_branch)[1] != latest_sha:
                 raise ContributorError("upstream advanced again during verification")
         publication_day = self.store.day()
-        if (
+        if request_id := data.get("extra_request"):
+            if not data.get("pr") and not self.store.reserve_extra_publication(request_id, task_id):
+                raise PublicationConflict("extra request publication slots are all reserved")
+        elif (
             not data.get("pr")
             and not remote
             and data.get("publication_reserved") != publication_day
@@ -710,13 +877,25 @@ class Engine:
                     reason="maintainer decision recorded before publication",
                 )
                 return
-            if current.head_sha != data["pr"]["head_sha"]:
+            if current.base_branch != base_branch:
+                raise PublicationConflict("existing PR target branch changed")
+            pushed = reviewed and current.head_sha == reviewed.get("prepared_head")
+            if reviewed:
+                if current.body != reviewed["old_body"] and not (pushed and current.body == reviewed["body"]):
+                    raise PublicationConflict("PR description changed before reviewed publication")
+                if not pushed and not any(
+                    e.id == reviewed["event"] and e.commit_sha == reviewed["old_head"]
+                    and e.review_state == "CHANGES_REQUESTED" and sha256(e.body) == reviewed["review_hash"]
+                    for e in current.events
+                ):
+                    raise PublicationConflict("maintainer review changed before publication")
+            if current.head_sha != data["pr"]["head_sha"] and not pushed:
                 raise PublicationConflict("PR Head changed before revision publication")
             assigned = set(data.get("pending_events", []))
             if any(e.id not in assigned and not self.store.seen(task_id, e.id)
                    and not (e.kind == "review" and ACKNOWLEDGEMENT.fullmatch(e.body)) for e in current.events):
                 raise PublicationConflict("new feedback arrived before revision publication")
-            if current.waiting:
+            if current.waiting and not pushed:
                 raise PublicationConflict("CI evidence changed before revision publication: " + current.waiting)
         if not self.store.transition(task_id, ("validated", "publishing", "open"),
                                      "publishing", publication_branch=branch_name):
@@ -724,6 +903,11 @@ class Engine:
         self.ensure_unpaused()
         if self.store.get(task_id)["status"] != "publishing":
             raise PublicationConflict("task stopped before publication")
+        def record_commit(sha: str):
+            self.store.update(task_id, reviewed_revision={**reviewed, "prepared_head": sha})
+
+        options = ({"expected_pr": data["pr"]["number"], "expected_body": reviewed["old_body"],
+                    "record_commit": record_commit, "expected_ref": current.head_sha} if reviewed else {})
         result = self.github.publish(
             task["repo"],
             base_branch,
@@ -731,13 +915,18 @@ class Engine:
             data["changes"],
             branch_name,
             f"fix: {fresh.title}"[:200],
-            self.body(task),
+            reviewed["body"] if reviewed else self.body(task),
             previous_head=(data.get("pr") or {}).get("head_sha"),
+            **options,
         )
-        if not self.store.transition(task_id, ("publishing",), "open", pr=result, reason="", waiting=""):
+        completed = ({"completed_reviewed_revision": reviewed["digest"], "reviewed_revision": None,
+                      "github_notification_pending": False} if reviewed else {})
+        if not self.store.transition(task_id, ("publishing",), "open", pr=result, reason="", waiting="", **completed):
             # An already-issued remote write may complete after a stop. Retain its result,
             # without reopening the locally terminal task.
             self.store.update(task_id, pr=result)
+        elif reviewed:
+            self.store.notify(f"reviewed:{reviewed['digest']}", kind="pr_updated", task=task_id, **result)
         self.store.mark_seen(task_id, data.get("pending_events", []))
         self.learning.export_best_effort()
 
@@ -779,7 +968,7 @@ class Engine:
                 continue
             # Waiting for a daily allowance does not consume a recovery attempt.
             if (not data.get("pr") and not data.get("publication_reserved")
-                and self.store.usage()["publications"] >= self.config.limits.prs_per_day):
+                and not self.publication_available(task)):
                 continue
             # Persist before external operations, including retries whose response is lost.
             self.store.update(task["id"], reconcile_started=started,

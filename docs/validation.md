@@ -1,5 +1,15 @@
 # Validation and release scope
 
+## Automation acceptance and showcase — 2026-11-02
+
+Current-source checks: **428 passed, 9 skipped** in the default suite; the 8 skipped Docker tests were separately run and all passed (the optional live-model test remains skipped). Ruff, mypy (29 source files), wheel/sdist build and fresh-wheel smoke passed. The new Docker-backed `rehearse` command passed **10/10 synthetic scenarios and 78/78 checks**; the frozen controller evaluation matched **14/14** decisions on the same current implementation. CI now includes both commands in its Docker job; remote CI has not been run for this uncommitted batch.
+
+Reports: [automation rehearsal](workflows/evidence/2026-11-02-autopilot-rehearsal-v1.json), [controller evaluation](workflows/evidence/2026-11-02-showcase-controller-eval-v1.json). These exercise the real Python controller and Docker; GitHub and native chats remain synthetic. No live runtime configuration or upstream writes were involved. See [the change record](workflows/changes/2026-11-02-004-autopilot-rehearsal.md) and [demo/résumé material](project-showcase.md). Earlier checks below retain their original scope and attribution.
+
+## Optional local UI — 2026-11-02
+
+Final regression: **422 passed, 9 skipped**; UI-specific **21 passed**. Ruff, mypy (28 source files), JavaScript/shell syntax, wheel/sdist and fresh-wheel checks passed. Browser verification covers desktop/mobile interactions and first-time setup using synthetic or temporary data only. Original CLI paths remain unchanged. See [actual checks and boundaries](workflows/changes/2026-11-02-003-local-ui.md) and [UI guide](ui/README.md). Prior validation below remains attributed to its own batch.
+
 ## Local commit verification — 2026-11-02
 
 The runtime and memory commit snapshots were separately rechecked with 368/381 tests passing (8 optional integrations skipped in each). The final candidate's evaluation/integrated subset passed 20 tests; static checks and source/corpus fingerprints matched. Full-suite 401/9, Docker 8 and 14/14 evaluation below remain prior verification, not reruns during commit preparation. See [actual commits and verification boundaries](workflows/changes/2026-11-02-001-local-commits.md).

@@ -10,7 +10,7 @@ from typing import Annotated, Any
 import typer
 
 from .codex import Codex
-from .config import TEMPLATE, Config, default_home, load_config
+from .config import TEMPLATE, Config, create_config_file, default_home, load_config
 from .desktop import Desktop, heartbeat_prompt, install_skill
 from .engine import Engine
 from .environments import Environments
@@ -52,13 +52,10 @@ def emit(value):
 def init(config: ConfigOption = None):
     """Create an empty allowlist configuration; never overwrite existing configuration."""
     path = config or config_path()
-    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
     try:
-        with path.open("x") as stream:
-            stream.write(TEMPLATE)
+        create_config_file(path, TEMPLATE)
     except FileExistsError:
         raise typer.BadParameter(f"configuration already exists: {path}") from None
-    path.chmod(0o600)
     emit({"config": str(path), "allowlisted_repositories": 0, "state_dir": str(default_home())})
 
 
@@ -113,13 +110,13 @@ def doctor(
 
 
 @app.command()
-def discover(config: ConfigOption = None):
+def discover(config: ConfigOption = None, repository: str | None = typer.Option(None, "--repo")):
     """Read GitHub candidates and enqueue allowlisted issues; never publish."""
     cfg = load(config)
     store = Store(cfg)
     try:
         with store.lock():
-            emit(Engine(cfg, store).discover())
+            emit(Engine(cfg, store).discover(repository))
     finally:
         store.close()
 
@@ -200,6 +197,27 @@ def inspect_task(task_id: int, config: ConfigOption = None):
         store.close()
 
 
+@app.command("ui")
+def local_ui(config: ConfigOption = None,
+             demo: bool = typer.Option(False, "--demo", help="Explore synthetic data without reading personal configuration."),
+             port: int = typer.Option(8765, "--port", min=0, max=65535),
+             no_open: bool = typer.Option(False, "--no-open", help="Print the local URL without opening a browser.")):
+    """Open the optional local visual interface; existing CLI workflows are unchanged."""
+    from .ui import LocalUI, UIServer
+
+    server = UIServer(LocalUI(config or config_path(), demo=demo), port)
+    typer.echo("本地界面（关闭此终端会停止界面服务）：" + server.url)
+    if not no_open:
+        import webbrowser
+        webbrowser.open(server.url)
+    try:
+        server.serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        server.server_close()
+
+
 @app.command()
 def dashboard(config: ConfigOption = None, output: Annotated[Path | None, typer.Option("--output")] = None):
     """Export a scope-aware offline HTML status snapshot; no remote or model calls."""
@@ -268,7 +286,7 @@ def native_call(config: Path | None, method: str, *args, **kwargs):
     cfg = load(config)
     store = Store(cfg)
     try:
-        with store.lock():
+        with store.lock(wait_seconds=30):
             emit(getattr(Desktop(Engine(cfg, store)), method)(*args, **kwargs))
     finally:
         store.close()
@@ -403,10 +421,35 @@ def notification_service_command(
     emit(notification_service(config or config_path(), uninstall))
 
 
+@desktop_app.command("extra-request")
+def desktop_extra_request(request_id: str, config: ConfigOption = None,
+                          prs: int | None = typer.Option(None, "--prs", min=1)):
+    """Register/resume one explicit request for N extra PRs, or read its lifetime counts."""
+    native_call(config, "extra_request", request_id, prs)
+
+
 @desktop_app.command("tick")
-def desktop_tick(config: ConfigOption = None, monitor_only: bool = typer.Option(False, "--monitor-only")):
+def desktop_tick(
+    config: ConfigOption = None,
+    monitor_only: bool = typer.Option(False, "--monitor-only"),
+    task_id: int | None = typer.Option(None, "--task-id", min=1, help="Consider only this screened queued task for a new repair."),
+    extra_request: str | None = typer.Option(None, "--extra-request", help="Charge a screened repair to this one-off request."),
+    retry_ticket: str | None = typer.Option(None, "--retry-ticket", help="Retry one settled safe-read failure in the same extra request after archive startup failure or with a retained patch."),
+    resume_placement_ticket: str | None = typer.Option(None, "--resume-placement-ticket", help="Resume one settled revision after authorizing an unchanged regression anchor for its PR."),
+    recover_ticket: str | None = typer.Option(None, "--recover-handoff", help="Recover a settled first-repair handoff after an installation route change or for upstream test placement."),
+    regression_dir: str | None = typer.Option(None, "--regression-dir", help="Move only the retained regression to this upstream-required tests subdirectory."),
+):
     """Select work automatically, resume a native lease, reconcile publication, and observe PRs."""
-    native_call(config, "tick", monitor_only=monitor_only)
+    native_call(config, "tick", monitor_only=monitor_only, task_id=task_id,
+                extra_request=extra_request, retry_ticket=retry_ticket,
+                resume_placement_ticket=resume_placement_ticket, recover_ticket=recover_ticket,
+                regression_dir=regression_dir)
+
+
+@desktop_app.command("retry-regression")
+def desktop_retry_regression(ticket: str, regression_file: Path, config: ConfigOption = None):
+    """Dispatch one settled daily repair again with a corrected Python regression."""
+    native_call(config, "retry_regression", ticket, regression_file)
 
 
 @desktop_app.command("status")
@@ -420,6 +463,21 @@ def desktop_status(config: ConfigOption = None):
         store.close()
 
 
+@desktop_app.command("apply-reviewed-revision")
+def desktop_apply_reviewed_revision(task_id: int, bundle: Path, config: ConfigOption = None):
+    """Verify and publish an operator-pinned test revision on its existing PR."""
+    native_call(config, "apply_reviewed_revision", task_id, bundle)
+
+
+@desktop_app.command("retry-publication")
+def desktop_retry_publication(
+    task_id: int, ticket: str, extra_request: str = typer.Option(..., "--extra-request"),
+    config: ConfigOption = None,
+):
+    """Recover a verified assigned-issue publication blocked before any GitHub write."""
+    native_call(config, "retry_publication", task_id, ticket, extra_request)
+
+
 @desktop_app.command("attach")
 def desktop_attach(ticket: str, thread_id: str, config: ConfigOption = None):
     """Bind a persisted dispatch to the native chat returned by the App."""
@@ -427,9 +485,18 @@ def desktop_attach(ticket: str, thread_id: str, config: ConfigOption = None):
 
 
 @desktop_app.command("finish")
-def desktop_finish(ticket: str, handoff: Path, config: ConfigOption = None):
+def desktop_finish(
+    ticket: str,
+    handoff: Path,
+    config: ConfigOption = None,
+    retry_test_text: Annotated[Path | None, typer.Option(
+        "--reviewed-test-text", "--retry-test-text",
+        help="Remove full-line comments from the one authorized test before independent validation.",
+    )] = None,
+    revalidate: bool = typer.Option(False, "--revalidate", help="Recheck the identical retained patch once within its original lease."),
+):
     """Independently verify a native handoff and automatically publish if all gates pass."""
-    native_call(config, "finish", ticket, handoff)
+    native_call(config, "finish", ticket, handoff, revalidate=revalidate, retry_test_text=retry_test_text)
 
 
 @desktop_app.command("checkpoint")
@@ -476,6 +543,22 @@ def compare_evaluations(before: Path, after: Path):
     from .evaluation import compare_reports, read_evaluation_json
 
     emit(compare_reports(read_evaluation_json(before), read_evaluation_json(after)))
+
+
+@app.command("rehearse")
+def rehearse_autopilot(output: Annotated[Path, typer.Option("--output")],
+                      image: str = typer.Option("oss-contributor-runner:0.1", "--image")):
+    """Rehearse synthetic autopilot recovery/quality gates in Docker, without live config or services."""
+    from .rehearsal import run_rehearsal
+
+    if output.is_symlink():
+        raise ContributorError("rehearsal output cannot be linked")
+    report = run_rehearsal(image)
+    atomic_write(output, json.dumps(report, ensure_ascii=False, indent=2).encode(), 0o600)
+    emit({"report": str(output.resolve()), "metrics": report["metrics"],
+          "execution": report["execution"], "boundaries": report["boundaries"]})
+    if report["metrics"]["failed"]:
+        raise typer.Exit(1)
 
 
 @desktop_app.command("stopped")

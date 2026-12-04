@@ -1,14 +1,24 @@
 # Autonomous OSS Contributor
 
-[English](README.md) · [Workflow v0.6 与变更档案](docs/workflows/README.md) · [桌面自动调度](docs/desktop-workflow.md) · [架构](docs/architecture.md) · [验证范围](docs/validation.md)
+[English](README.md) · [Workflow v0.28 与变更档案](docs/workflows/README.md) · [桌面自动调度](docs/desktop-workflow.md) · [架构](docs/architecture.md) · [验证范围](docs/validation.md)
 
 **配置一次，让 Agent 自动发现、筛选、修复、验证并提交开源贡献，持续跟进 CI 和维护者反馈。** 正常流程不用你挑 Issue、转发提示词、运行测试或点提交。
 
 `0.3.0a1` 是实验性 Alpha，主路径为 **Codex 桌面技能＋原生 heartbeat＋持久化 Python 控制器**。独立 CLI 的 App Server 模型调用作为备用路径保留，当前开发账号的 `model_not_found` 不再阻挡桌面路径。维护者是否接受、合并，仍由维护者决定。
 
+## 自动化验收与项目展示
+
+已准备本地 runner 后，运行 `uv run oss-contributor rehearse --output /tmp/autopilot-rehearsal.json`，可自动演练重启续接、发布响应丢失、重复处理、错误补丁与保护文件拦截、三种预算、暂停停止、固定范围和反馈修订等 10 个场景。源代码测试使用真实 Docker，原生聊天与 GitHub 使用合成替身，不读取实时配置或调用模型；失败返回非零退出码。CI 同时运行此演练与 14 案例固定评测。
+
+[项目展示与简历材料](docs/project-showcase.md)提供可直接使用的项目描述、五分钟演示步骤、面试设计说明和证据入口。
+
 ## 一次配置，持续运行
 
 自动筛选会先读取 Bug Issue，并用未标 Bug 标签的 Issue 补足每仓库的候选额度；`discovery.include_unlabelled = false` 可关闭补充。候选根据复现代码、预期/实际行为、错误信息和设计范围信号排序，默认给新 Issue 留出 24 小时维护者分诊时间（`min_issue_age_hours`）。搜索中有人指派的候选暂缓，下一轮刷新证据再判断。排序只决定先尝试谁，开工和发布前的完整贡献政策/归属检查、回归与独立容器复验照常执行。
+
+已授权仓库可修复 Python 与 JavaScript（`.js`、`.mjs`、`.cjs`）源码。默认镜像内置 Node.js 22，使用 `node:test` 离线执行回归。需要 npm 依赖的项目应提前在经审查的环境中准备依赖。旧默认镜像可用 `oss-contributor doctor --desktop --build-runner` 重建。
+
+预留修复名额前，控制器读取 Issue 讨论和贡献指南，筛掉明确的发版、文档、用法咨询以及必须改受保护文件的任务。它核实维护者指定的上游分支，用近期外部修复的合入分支检查默认值是否可疑。分支有歧义就记下原因，继续检查下一个候选；选定分支贯穿修复、独立验证和提交。详见 [Workflow v0.8](docs/workflows/v0.8/README.md)。
 
 监控还会保存真实 PR 的开放、关闭、合并结果与 GitHub 时间戳。已有合并记录只给同仓库候选一个有上限的小幅排序加分；关闭不直接算负面反馈，分数不代表合并概率。维护者反馈会形成有来源、待验证的预防检查，不会自动改写权限或质量门槛。
 
@@ -30,7 +40,7 @@ uv sync --locked --extra dev
 uv run oss-contributor init
 ```
 
-默认配置在 `~/.config/oss-contributor/config.toml`。首次设置允许自动贡献的仓库、真实安装/完整测试/检查命令和预算。白名单默认为空，发现热门项目不会自动扩大授权。
+默认配置在 `~/.config/oss-contributor/config.toml`。`init` 写入仓库中的[公开配置示例](config.example.toml)，初始白名单为空。首次设置时填写允许自动贡献的仓库、安装命令、完整测试、检查命令和预算。
 
 ```toml
 [[repositories]]
@@ -85,7 +95,7 @@ uv run oss-contributor learning report --config PATH
 ## 默认边界
 
 - 自动选择 Issue，范围限于一次配置的白名单；不自动扩权。
-- 每天最多尝试 3 个 Issue、新建 1 个 PR；每仓库最多一个开放 PR，状态实例全局最多三个。
+- 日常任务默认每天最多尝试 3 个 Issue、新建 1 个 PR，全局最多 3 项在途贡献。`limits.open_prs_per_repo` 默认每仓 1 项，日常任务和额外请求共享这个单仓上限。
 - 默认串行；每任务 30 分钟，每天模型预算 120 分钟；按新加坡日期计算。
 - 每 PR 最多两轮修订，保留原始回归测试和先前 Head，拒绝覆盖外部提交。
 - 最多 5 文件、200 增删行（含回归测试）；不能修改已有测试、依赖、CI、配置或凭据。
@@ -128,6 +138,8 @@ macOS 后台监听可发送本机系统通知，并独立记录送达结果；�
 
 第三方代码只在非 root Docker 容器执行：无用户目录/认证/Docker Socket 挂载，只读根，默认 2 CPU / 4 GiB / 128 进程。安装仅通过 PyPI 代理，修复和测试断网。文件桥接拒绝路径穿越、链接、特殊文件及超限输入，单文件 4 MiB、展开归档总量 40 MB。
 
+系统 DNS 对两个 PyPI 主机名均可提供公网单播地址时直接使用系统结果。某个主机名缺少公网单播结果时，代理通过 Cloudflare HTTPS DNS 查询该主机的公网 IPv4，处理部分 VPN 返回的合成地址。升级现有安装后运行 `oss-contributor doctor --desktop --build-runner --config /path/to/config.toml` 重建镜像。
+
 **桌面聊天本身仍有宿主机工具权限。** 要求它使用 Docker 是工作流约束，不等于移除了宿主机能力。Docker 及测试证据也不能形式化证明任意恶意仓库或补丁安全。详细边界见 [SECURITY.md](SECURITY.md)。
 
 机器和 App 必须保持运行、唤醒。0.3 已提供可安装技能、持久调度、统一交接和恢复测试；长期无人值守运行，以及一次真实远端 CI 失败后的完整修订，仍需实测，不能用模拟测试代替。独立 `run --daemon` 仍调用备用 App Server 路径，不是桌面自动化入口。
@@ -157,3 +169,7 @@ uv run python scripts/smoke_wheel.py
 ```
 
 MIT 许可证。欢迎有真实复现与测试证据的贡献；见 [贡献指南](CONTRIBUTING.md)。本项目与 OpenAI、GitHub 无隶属或背书关系。
+
+## 本地可视化界面 / Local visual interface
+
+macOS 用户可双击 [open-ui.command](scripts/open-ui.command)；也可以运行 `uv run oss-contributor ui --demo` 体验合成数据，再用 `ui --config PATH` 接入自己的工作空间。支持运行概览、任务搜索/详情、反馈经验和首次设置；原 CLI 保持可用。详见[使用说明](docs/ui/README.md)。

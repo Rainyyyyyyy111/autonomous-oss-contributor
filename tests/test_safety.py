@@ -5,6 +5,7 @@ import pytest
 from conftest import BASE, FIX, REGRESSION
 
 from oss_contributor.config import Limits, Repository
+from oss_contributor.config import TestExpectationEdit as ExpectationEdit
 from oss_contributor.models import Issue
 from oss_contributor.process import ContributorError
 from oss_contributor.safety import (
@@ -101,6 +102,48 @@ def test_protected_and_existing_tests_cannot_change(path):
         validate_changes(BASE, final, "tests/test_oss_regression_1.py", Limits())
 
 
+@pytest.mark.parametrize("change", ["allowed", "other_method", "fewer_checks", "changed_input",
+                                    "dynamic_expected", "new_suppression", "no_source", "no_regression"])
+def test_scoped_existing_expectation_edit(change):
+    path = "tests/test_existing.py"
+    regression = "tests/test_oss_regression_1.py"
+    edit = ExpectationEdit(repository="owner/demo", number=1, path=path, class_name="Existing",
+                           method="test_previous", replacement="test_current")
+    original = (
+        "class Existing:\n"
+        "    def test_previous(self):\n"
+        "        self.assertEqual(add(2, 3), -1)  # fmt: skip\n"
+        "        self.assertEqual(add(0, 0), 0)\n"
+        "\n    def test_unchanged(self):\n"
+        "        self.assertEqual(add(0, 0), 0)\n"
+    )
+    updated = original.replace("test_previous", "test_current").replace("add(2, 3), -1", "add(2, 3), 5")
+    base = {**BASE, path: original}
+    final = {**base, "calc.py": FIX, regression: REGRESSION, path: updated}
+    if change == "allowed":
+        with pytest.raises(ContributorError, match="existing or unrelated test"):
+            validate_changes(base, final, regression, Limits())
+        accepted, _, _ = validate_changes(base, final, regression, Limits(), expectation_edit=edit)
+        assert accepted == {"calc.py": FIX, path: updated, regression: REGRESSION}
+        return
+    if change == "other_method":
+        final[path] = updated + "\n    def test_unrelated(self):\n        assert False\n"
+    elif change == "fewer_checks":
+        final[path] = updated.replace("        self.assertEqual(add(2, 3), 5)  # fmt: skip\n", "")
+    elif change == "changed_input":
+        final[path] = updated.replace("add(2, 3), 5", "add(0, 0), 0")
+    elif change == "dynamic_expected":
+        final[path] = updated.replace("add(2, 3), 5", "add(2, 3), add(2, 3)")
+    elif change == "new_suppression":
+        final[path] = updated.replace("assertEqual(add(0, 0), 0)", "assertEqual(add(0, 0), 0)  # fmt: skip", 1)
+    elif change == "no_source":
+        final["calc.py"] = BASE["calc.py"]
+    else:
+        del final[regression]
+    with pytest.raises(ContributorError, match="existing or unrelated test|adds skipping|no source fix|new regression"):
+        validate_changes(base, final, regression, Limits(), expectation_edit=edit)
+
+
 @pytest.mark.parametrize(
     "text",
     [
@@ -144,6 +187,26 @@ def test_claimed_issue_is_skipped():
     )
 
 
+@pytest.mark.parametrize(("role", "assignee", "suffix", "expected"), [
+    ("OWNER", "operator", " Please include both cases.", None),
+    ("OWNER", "someone-else", "", "working on the issue"),
+    ("NONE", "operator", "", "working on the issue"),
+    ("OWNER", "operator", " Someone else has a PR already opened.", "working on the issue"),
+    ("OWNER", "operator", " Please stop working on this.", "requested stopping"),
+])
+def test_maintainer_assignment_acknowledgement_preserves_other_conflicts(role, assignee, suffix, expected):
+    issue = Issue(
+        repo="o/r", number=1, title="Bug", body="Detailed reproduction " * 5,
+        assigned_to_viewer=assignee,
+        comments=[{"body": f"Thanks @Operator, assigned to you.{suffix}", "authorAssociation": role}],
+    )
+    reason = eligibility(issue, Repository(name="o/r", contribution_policy_reviewed=True))
+    if expected:
+        assert reason and expected in reason
+    else:
+        assert reason is None
+
+
 def test_cla_requires_explicit_local_prerequisite():
     issue = Issue(
         repo="o/r",
@@ -159,3 +222,27 @@ def test_line_limit_counts_test_and_source():
     final = {**BASE, "calc.py": FIX, "tests/test_oss_regression_1.py": REGRESSION}
     with pytest.raises(ContributorError, match="limit"):
         validate_changes(BASE, final, "tests/test_oss_regression_1.py", Limits(max_lines=2))
+
+
+def test_offline_llm_test_guidance_preserves_separate_contribution_bans():
+    from oss_contributor.safety import restricts_automated_contributions
+
+    guidance = "Use local fixtures. Tests must not call real LLM or search APIs; use mocks."
+    assert not restricts_automated_contributions(guidance)
+    assert restricts_automated_contributions(guidance + " No AI-generated PRs.")
+    assert restricts_automated_contributions("Tests must not be AI-generated.")
+
+
+@pytest.mark.parametrize(
+    "guidance",
+    [
+        "Verdicts must not depend on an LLM. AI features stay optional.",
+        "This report does not request automatic overwrite, resume or deletion.",
+    ],
+)
+def test_runtime_restrictions_preserve_separate_contribution_bans(guidance):
+    from oss_contributor.safety import restricts_automated_contributions
+
+    assert not restricts_automated_contributions(guidance)
+    assert restricts_automated_contributions(guidance + " No AI-generated PRs.")
+    assert restricts_automated_contributions("No automated contributions. " + guidance)

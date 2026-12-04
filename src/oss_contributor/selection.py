@@ -33,7 +33,12 @@ class Selector:
         signals: list[dict] = []
         deferred = []
         retry_at = None
-        if evidence.get("assignees"):
+        required = self.store.config.assignment_for(task["repo"], task["issue"])
+        if required:
+            names = evidence.get("assignee_logins") or []
+            if evidence.get("assignees") != 1 or [str(n).lower() for n in names] != [required.lower()]:
+                deferred.append("refresh the required contributor assignment before considering work")
+        elif evidence.get("assignees"):
             deferred.append("search snapshot has an assignee; refresh before considering work")
         created = evidence.get("created_at")
         if created:

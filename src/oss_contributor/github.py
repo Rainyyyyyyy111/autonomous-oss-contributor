@@ -7,14 +7,14 @@ import re
 import time
 from collections.abc import Callable
 from contextlib import contextmanager, nullcontext
-from datetime import datetime, timedelta
+from datetime import UTC, datetime, timedelta
 from email.utils import parsedate_to_datetime
 from math import ceil
 from typing import Any
-from urllib.parse import parse_qs, urlencode, urlparse
+from urllib.parse import parse_qs, quote, urlencode, urlparse
 from zoneinfo import ZoneInfo
 
-from .config import Discovery
+from .config import Discovery, ReviewByMerge
 from .errors import (
     AuthenticationBlocked,
     Cancelled,
@@ -29,9 +29,11 @@ from .retries import RetryBudget, RetryPolicy, retry_read
 from .safety import MAX_ARCHIVE, STOP, unpack_archive
 
 ISSUE_QUERY = """query($owner:String!,$name:String!,$number:Int!){
- repository(owner:$owner,name:$name){isArchived isFork visibility
- issue(number:$number){number title body url state
- assignees(first:1){totalCount}
+ repository(owner:$owner,name:$name){isArchived isFork visibility defaultBranchRef{name target{oid}}
+ pullRequests(first:20,states:[MERGED],orderBy:{field:UPDATED_AT,direction:DESC}){
+ nodes{title mergedAt baseRefName authorAssociation author{__typename}}}
+ issue(number:$number){number title body url state authorAssociation
+ assignees(first:1){totalCount nodes{login}}
  labels(first:50){nodes{name} pageInfo{hasNextPage}}
  comments(first:100){nodes{body authorAssociation author{login}} pageInfo{hasNextPage}}
  timelineItems(last:100,itemTypes:[CROSS_REFERENCED_EVENT]){
@@ -49,6 +51,7 @@ def _is_not_found(exc: ContributorError) -> bool:
 class GitHub:
     def __init__(self, timezone: str = "Asia/Singapore"):
         self._login: str | None = None
+        self.assignment_for: Callable[[str, int], str | None] = lambda repo, number: None
         self.timezone = timezone
         self.deadline: float | None = None
         self.before_write: Callable[[], None] | None = None
@@ -60,6 +63,7 @@ class GitHub:
         self.response_headers: dict[str, str] = {}
         self.response_status: int = 0
         self.notification_poll_interval: int = 60
+        self.review_by_merge: ReviewByMerge | None = None
 
     @contextmanager
     def bounded(self, deadline: float):
@@ -272,12 +276,13 @@ class GitHub:
                     "created_at": row.get("created_at") or "",
                     "updated_at": row.get("updated_at") or "",
                     "assignees": len(row.get("assignees", [])),
+                    "assignee_logins": [person.get("login") for person in row.get("assignees", [])],
                     "source": "github_search", "ownership_checked": False,
                 })
         return rows
 
     def optional_file(self, repo: str, path: str, ref: str | None = None) -> str:
-        endpoint = f"repos/{repo}/contents/{path}" + (f"?ref={ref}" if ref else "")
+        endpoint = f"repos/{repo}/contents/{path}" + ("?" + urlencode({"ref": ref}) if ref else "")
         try:
             data = self.api(endpoint)
         except ContributorError as exc:
@@ -316,7 +321,17 @@ class GitHub:
         conflicts = []
         if repository["isArchived"] or repository["visibility"] != "PUBLIC":
             conflicts.append("repository must be public and active")
-        if raw["assignees"]["totalCount"]:
+        required_login = self.assignment_for(repo, number)
+        own_assignment = False
+        if required_login:
+            owners = raw["assignees"]
+            own_assignment = (
+                owners["totalCount"] == 1 and [n.get("login", "").lower() for n in owners.get("nodes", [])]
+                == [required_login.lower()] and self.login().lower() == required_login.lower()
+            )
+            if not own_assignment:
+                conflicts.append("the requested issue must be assigned solely to the authenticated contributor")
+        elif raw["assignees"]["totalCount"]:
             conflicts.append("issue has an assignee")
         if (
             raw["comments"]["pageInfo"]["hasNextPage"]
@@ -335,28 +350,18 @@ class GitHub:
         for pr in linked["items"]:
             if re.search(rf"(?:#|/issues/){number}\b", pr.get("body", "")):
                 conflicts.append(f"open PR references issue: {pr['html_url']}")
-        policy_parts = []
-        for path in (
-            "CONTRIBUTING.md",
-            "CONTRIBUTING.rst",
-            ".github/CONTRIBUTING.md",
-            ".github/CONTRIBUTING.rst",
-            "AI_POLICY.md",
-            "AGENTS.md",
-        ):
-            text = self.optional_file(repo, path)
-            if text:
-                policy_parts.append(f"--- {path} (untrusted repository text) ---\n{text}")
-        template = ""
-        for path in (
-            ".github/PULL_REQUEST_TEMPLATE.md",
-            "PULL_REQUEST_TEMPLATE.md",
-            "docs/PULL_REQUEST_TEMPLATE.md",
-            ".github/pull_request_template.md",
-        ):
-            template = self.optional_file(repo, path)
-            if template:
-                break
+        default = repository["defaultBranchRef"]
+        if not default:
+            conflicts.append("repository has no default branch")
+        policy, template = self.contribution_files(repo, default["target"]["oid"]) if default else ("", "")
+        cutoff = datetime.now(UTC) - timedelta(days=90)
+        recent_fix_bases = [
+            pr["baseRefName"] for pr in repository["pullRequests"]["nodes"]
+            if pr["authorAssociation"] in {"NONE", "CONTRIBUTOR", "FIRST_TIMER", "FIRST_TIME_CONTRIBUTOR"}
+            and (pr["author"] or {}).get("__typename") == "User"
+            and re.search(r"\b(?:fix(?:es|ed)?|bugfix|regression)\b", pr["title"], re.I)
+            and datetime.fromisoformat(pr["mergedAt"]) >= cutoff
+        ]
         return Issue(
             repo=repo.lower(),
             number=number,
@@ -366,16 +371,57 @@ class GitHub:
             state=raw["state"].lower(),
             labels=[x["name"] for x in raw["labels"]["nodes"]],
             comments=raw["comments"]["nodes"],
+            assigned_to_viewer=required_login if own_assignment else None,
             conflicts=conflicts,
-            policy="\n".join(policy_parts),
+            policy=policy,
+            recent_fix_bases=recent_fix_bases,
+            author_association=raw["authorAssociation"],
+            default_branch=default["name"] if default else "",
+            default_sha=default["target"]["oid"] if default else "",
             pr_template=template,
         )
 
-    def base(self, repo: str) -> tuple[str, str]:
-        raw = self.api(f"repos/{repo}")
-        branch = raw["default_branch"]
-        commit = self.api(f"repos/{repo}/commits/{branch}")
-        return branch, commit["sha"]
+    def contribution_files(self, repo: str, ref: str) -> tuple[str, str]:
+        policy_parts = []
+        for path in (
+            "CONTRIBUTING.md",
+            "CONTRIBUTING.rst",
+            ".github/CONTRIBUTING.md",
+            ".github/CONTRIBUTING.rst",
+            "AI_POLICY.md",
+            "AGENTS.md",
+        ):
+            text = self.optional_file(repo, path, ref)
+            if text:
+                policy_parts.append(f"--- {path} (untrusted repository text) ---\n{text}")
+        template = ""
+        for path in (
+            ".github/PULL_REQUEST_TEMPLATE.md",
+            "PULL_REQUEST_TEMPLATE.md",
+            "docs/PULL_REQUEST_TEMPLATE.md",
+            ".github/pull_request_template.md",
+        ):
+            template = self.optional_file(repo, path, ref)
+            if template:
+                break
+        return "\n".join(policy_parts), template
+
+    def base(self, repo: str, branch: str | None = None) -> tuple[str, str]:
+        if branch is None:
+            branch = self.api(f"repos/{repo}")["default_branch"]
+        if (not branch or len(branch) > 255 or branch in {"@", "HEAD"} or ".." in branch
+            or any(part in {"", ".", ".."} or part.startswith(".") or part.endswith(".lock")
+                   for part in branch.split("/"))):
+            raise PublicationConflict("invalid contribution branch")
+        try:
+            head = self.api(f"repos/{repo}/branches/{quote(branch, safe='')}")
+        except RemoteRejected as exc:
+            if exc.status == 404:
+                raise PublicationConflict("contribution branch does not exist") from exc
+            raise
+        if head["name"] != branch or not re.fullmatch(r"[0-9a-f]{40}", head["commit"]["sha"]):
+            raise PublicationConflict("GitHub did not confirm the exact contribution branch and SHA")
+        return branch, head["commit"]["sha"]
 
     def snapshot(self, repo: str, sha: str) -> dict[str, str]:
         if not re.fullmatch(r"[a-f0-9]{40}", sha):
@@ -385,7 +431,8 @@ class GitHub:
             with self.bounded(deadline):
                 code, payload, _ = run_bytes(
                     ["gh", "api", f"repos/{repo}/tarball/{sha}"],
-                    timeout=self.timeout(120), max_output=MAX_ARCHIVE,
+                    timeout=self.timeout(self.retry_policy.archive_attempt_timeout_seconds),
+                    max_output=MAX_ARCHIVE,
                     reject_truncation=True, merge_stderr=False,
                 )
             if code:
@@ -394,6 +441,8 @@ class GitHub:
             return unpack_archive(payload)
 
         return retry_read(operation, safe=True, policy=self.retry_policy,
+                          max_elapsed_seconds=self.retry_policy.archive_max_elapsed_seconds,
+                          attempt_timeout_seconds=self.retry_policy.archive_attempt_timeout_seconds,
                           reserve=self.reserve_retry or self.retry_budget.reserve,
                           deadline=self.deadline, check=self.before_read or (lambda: None),
                           on_error=self.on_error or (lambda info: None))
@@ -421,8 +470,20 @@ class GitHub:
         inline = self._pages(f"repos/{repo}/pulls/{number}/comments")
         for is_issue_comment, group in ((True, comments), (False, reviews), (False, inline)):
             for item in group:
+                author = (item.get("user") or {}).get("login", "")
                 if item.get("author_association") not in {"OWNER", "MEMBER", "COLLABORATOR"}:
-                    continue
+                    approved = self.review_by_merge
+                    if (
+                        approved is None or not is_issue_comment
+                        or (approved.repository.lower(), approved.pull_request, approved.comment, approved.login.lower())
+                        != (repo.lower(), number, item.get("id"), author.lower())
+                    ):
+                        continue
+                    previous = self.api(f"repos/{repo}/pulls/{approved.merged_pull_request}")
+                    if not previous.get("merged_at") or (
+                        (previous.get("merged_by") or {}).get("login", "").lower() != author.lower()
+                    ):
+                        continue
                 body = item.get("body") or ""
                 stop |= bool(STOP.search(body))
                 if not body.strip() or item.get("state") == "DISMISSED":
@@ -431,15 +492,13 @@ class GitHub:
                     id=f"review:{item.get('node_id', item['id'])}:{item.get('updated_at', item.get('submitted_at', ''))}",
                     body=body,
                     url=item.get("html_url") or "",
-                    author=(item.get("user") or {}).get("login", ""),
+                    author=author,
                     commit_sha=item.get("commit_id") or "",
                     path=item.get("path") or "",
                     review_state=item.get("state") or "",
                 )
                 history.append(event)
-                if is_issue_comment or (
-                    item.get("commit_id") == head and item.get("state") != "DISMISSED"
-                ):
+                if is_issue_comment or item.get("commit_id") == head:
                     events.append(event)
         checks = self.api(f"repos/{repo}/commits/{head}/check-runs?per_page=100")
         statuses = self.api(f"repos/{repo}/commits/{head}/status?per_page=100")
@@ -517,6 +576,7 @@ class GitHub:
                 url=raw["html_url"],
                 state=state,
                 head_sha=head,
+                base_branch=raw["base"]["ref"],
                 body=raw.get("body") or "",
                 events=events,
                 feedback_history=history,
@@ -546,6 +606,13 @@ class GitHub:
             raise PublicationConflict("PR description changed outside this agent")
         self.api(endpoint, method="PATCH", data={"body": body})
 
+    def _check_reviewed_branch(self, repo, number, fork, branch, base, head, body):
+        pr = self.api(f"repos/{repo}/pulls/{number}")
+        if (pr["state"] != "open" or pr["base"]["ref"] != base or pr["head"]["ref"] != branch
+                or (pr["head"].get("repo") or {}).get("full_name", "").lower() != fork.lower()
+                or pr["head"]["sha"] != head or (pr.get("body") or "") != body):
+            raise PublicationConflict("reviewed PR changed before branch update")
+
     def find_pr(self, repo: str, branch: str) -> dict | None:
         query = urlencode({"state": "all", "head": f"{self.login()}:{branch}", "per_page": 100})
         rows = self.api(f"repos/{repo}/pulls?{query}")
@@ -563,6 +630,11 @@ class GitHub:
         title: str,
         body: str,
         previous_head: str | None = None,
+        *,
+        expected_pr: int | None = None,
+        expected_body: str | None = None,
+        expected_ref: str | None = None,
+        record_commit: Callable[[str], None] | None = None,
     ) -> dict:
         owner = self.login()
         fork_name = ("oss-" + repo.replace("/", "-"))[:100]
@@ -570,7 +642,7 @@ class GitHub:
         try:
             metadata = self.api(f"repos/{fork}")
         except ContributorError as exc:
-            if not _is_not_found(exc):
+            if expected_pr is not None or not _is_not_found(exc):
                 raise
             created = self.api(
                 f"repos/{repo}/forks",
@@ -621,6 +693,9 @@ class GitHub:
             if not _is_not_found(exc):
                 raise
             ref = None
+        if expected_pr is not None and (not ref or ref["object"]["sha"] != expected_ref
+                                        or expected_body is None or record_commit is None):
+            raise PublicationConflict("existing reviewed PR branch or publication binding missing")
         digest = hashlib.sha256(json.dumps(changes, sort_keys=True).encode()).hexdigest()
         marker = f"OSS-Contributor-Artifact: {digest}"
         current = None
@@ -641,6 +716,10 @@ class GitHub:
                 method="POST",
                 data={"message": f"{title}\n\n{marker}", "tree": tree, "parents": parents},
             )["sha"]
+            if expected_pr is not None:
+                self._check_reviewed_branch(repo, expected_pr, fork, branch, base_branch, expected_ref, expected_body)
+            if record_commit:
+                record_commit(head_sha)
             if ref:
                 self.api(
                     f"repos/{fork}/git/refs/heads/{branch}",
@@ -654,12 +733,19 @@ class GitHub:
                     data={"ref": f"refs/heads/{branch}", "sha": head_sha},
                 )
         existing = self.find_pr(repo, branch)
+        if expected_pr is not None and (not existing or existing["number"] != expected_pr):
+            raise PublicationConflict("expected reviewed pull request no longer exists")
         if existing:
+            if existing["base"]["ref"] != base_branch:
+                raise PublicationConflict("existing PR target branch changed")
             if existing["state"] != "open":
                 raise PublicationConflict("existing PR is closed; refusing a replacement")
-            self.api(
-                f"repos/{repo}/pulls/{existing['number']}", method="PATCH", data={"body": body}
-            )
+            if expected_body is not None:
+                self.update_pr_body(repo, existing["number"], body, head_sha, expected_body)
+            else:
+                self.api(
+                    f"repos/{repo}/pulls/{existing['number']}", method="PATCH", data={"body": body}
+                )
             return {"number": existing["number"], "url": existing["html_url"], "head_sha": head_sha}
         pr = self.api(
             f"repos/{repo}/pulls",

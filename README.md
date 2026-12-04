@@ -1,8 +1,8 @@
 # Autonomous OSS Contributor
 
-[中文说明](README.zh-CN.md) · [Workflow v0.6 & change archive](docs/workflows/README.md) · [Architecture](docs/architecture.md) · [Desktop workflow](docs/desktop-workflow.md) · [Contributing](CONTRIBUTING.md)
+[中文说明](README.zh-CN.md) · [Workflow v0.28 & change archive](docs/workflows/README.md) · [Architecture](docs/architecture.md) · [Desktop workflow](docs/desktop-workflow.md) · [Contributing](CONTRIBUTING.md)
 
-Configure once. The agent discovers Python projects, selects suitable bugs, starts a fresh Codex chat for each repair, independently verifies patches in Docker, submits PRs, and follows CI/review within your allowlist and budgets. Users do not pick each issue or relay the workflow.
+Configure once. The agent selects suitable Python and JavaScript bugs in your allowlist, starts a fresh Codex chat for each repair, independently verifies patches in Docker, submits PRs, and follows CI and reviews within your budgets.
 
 **Experimental Alpha — `0.3.0a1`.** Native Codex App chat coordination is the primary path: an installable skill + heartbeat drive a durable Python controller with job leases, confirmed termination, persisted execution scope, restart recovery, strict handoffs and automatic verification/publication. Three real upstream PRs previously used desktop repair chats with independent coordinating review. The packaged scheduler has fixture/adapter and Docker coverage; unattended longevity and a real remote-CI revision round remain unverified. See [validation scope](docs/validation.md).
 
@@ -10,9 +10,17 @@ The optional standalone App Server backend remains available; live model turns r
 
 The goal is a useful, verifiable PR. Acceptance and merging remain the upstream maintainer's decision.
 
+## Reproducible automation acceptance
+
+With the local runner image ready, run `uv run oss-contributor rehearse --output /tmp/autopilot-rehearsal.json`. Ten scenarios exercise the real controller's restart recovery, publication response loss, idempotency, invalid-patch/protected-file rejection, three budget limits, confirmed cancellation, fixed scope and feedback revision. Source tests run in real Docker; native chats and GitHub are synthetic. No live operator configuration or model calls are used. Failures return a nonzero exit status. CI runs this rehearsal alongside the frozen 14-case controller evaluation.
+
+See the [project showcase](docs/project-showcase.md) for a five-minute demo, implementation references and Chinese résumé text.
+
 ## Feedback learning memory
 
 Automatic selection now ranks bounded, bug-first issue search evidence, filling remaining slots from issues without the bug label (`discovery.include_unlabelled = false` disables this fallback). Reproducer blocks, expected/actual behavior, errors and design scope produce inspectable ordering signals. New issues receive 24 hours of triage time by default (`min_issue_age_hours`); assigned search snapshots wait for discovery refresh. Full policy/ownership checks still run before work and publication. Legacy tasks without creation metadata retain the existing eligibility path.
+
+Before reserving a repair attempt, the controller reads the issue discussion and contribution rules. It skips clear non-source work, explicit requirements to edit protected files, and unresolved branch instructions. A named target must exist in the allowlisted upstream. Recent external fixes can flag a conflicting default. Repair, independent verification and publication use the admitted branch, and publication checks fresh guidance and the current head. See [Workflow v0.8](docs/workflows/v0.8/README.md).
 
 Observed PR states and remote creation/closure/merge timestamps are stored even without feedback. Prior observed merges give a small capped repository ordering bonus; closure alone is never a negative training label. Scores are heuristics, not merge probabilities.
 
@@ -64,7 +72,7 @@ These checks reduce mistakes; they are not a proof that generated code is correc
 
 ## Install and inspect
 
-Prerequisites: macOS or Linux, Python **3.12+**, [uv](https://docs.astral.sh/uv/), authenticated [GitHub CLI](https://cli.github.com/), running Docker, and Codex App with native chat/heartbeat tools for the primary desktop path. **Codex CLI `0.140.0`** is needed only for the optional standalone adapter. The default runner uses Python 3.12. Never send credentials into target containers.
+Prerequisites: macOS or Linux, Python **3.12+**, [uv](https://docs.astral.sh/uv/), authenticated [GitHub CLI](https://cli.github.com/), running Docker, and Codex App with native chat/heartbeat tools for the primary desktop path. **Codex CLI `0.140.0`** is needed only for the optional standalone adapter. The default runner includes Python 3.12 and Node.js 22. Never send credentials into target containers.
 
 ```sh
 git clone https://github.com/Rainyyyyyyy111/autonomous-oss-contributor.git
@@ -79,7 +87,7 @@ uv run oss-contributor status
 
 Log in to GitHub once with `gh auth login` and use the existing Codex App login. The optional standalone adapter uses `codex login` and requires a file-backed Codex auth cache; a Keychain-only login is insufficient. It references that cache on the host. Protocol fields are experimental and the CLI version must match the configured pin.
 
-Default configuration: `~/.config/oss-contributor/config.toml`. Override it per command with `--config /path/to/config.toml`. See [config.example.toml](config.example.toml).
+`init` writes the [public configuration template](config.example.toml) to `~/.config/oss-contributor/config.toml` with an empty repository allowlist. Use `--config /path/to/config.toml` to select a different file.
 
 `discover` reads GitHub and stores candidates; it never publishes:
 
@@ -103,6 +111,8 @@ cla_completed = false
 ```
 
 Install dependencies through PyPI only. Projects requiring apt, private indexes, Git dependencies, external services or another Python version need a reviewed custom image or must be skipped. Custom images must preserve the trusted bridge, non-root user and `/opt/venv` conventions. Images and local configuration are trusted operator inputs.
+
+JavaScript repairs cover `.js`, `.mjs`, and `.cjs` source. Set repository test commands to run the relevant offline suites, such as `tests = [["node", "--test"]]` with `install = []` for a Node-only project using built-in modules. Projects with npm dependencies need a reviewed image or offline workspace that already supplies them. Rebuild an existing managed runner with `oss-contributor doctor --desktop --build-runner`.
 
 ## Start automatic contribution
 
@@ -140,7 +150,7 @@ A managed skill upgrade preserves its configured path and extra operator files, 
 | Discovery | Hourly, Python, ≥500 stars, pushed in the last 30 days, ≤50 repositories |
 | Issue scans | Up to 10 open `bug`-labelled issues per allowlisted repository |
 | Work | Serial; 3 issue attempts / day; 1 new PR / day |
-| Open PRs | 1 per repository; 3 globally |
+| In-flight contributions | Daily work defaults to 3 globally. Daily and extra requests share `limits.open_prs_per_repo`, which defaults to 1. |
 | Model budget | 30 minutes per task; 120 minutes / day |
 | Revisions | At most 2 per PR, each requiring full verification |
 | Observation | Every 10 minutes while the worker runs |
@@ -153,6 +163,8 @@ State lives in `~/.local/share/oss-contributor/`: SQLite is authoritative; JSONL
 Target code runs as UID 10001 in Docker, with a read-only root filesystem, dropped capabilities, no host bind mounts, no credentials or Docker socket, and default limits of 2 CPUs / 4 GiB / 128 processes. Source is transferred through validated archive bytes and a file bridge. Traversal, links, special files and oversized inputs are rejected (4 MiB per file, 40 MB expanded input archive).
 
 Dependency installation uses a separate CONNECT proxy restricted to `pypi.org` and `files.pythonhosted.org`; repair and testing have no Docker network connections. PyPI dependencies still execute code. Docker is not an independent VM security guarantee.
+
+When system DNS returns no public unicast address for either PyPI host, the proxy queries Cloudflare DNS over HTTPS for a public IPv4 address. This covers synthetic addresses returned by some VPNs. Rebuild the runner after updating an existing installation with `oss-contributor doctor --desktop --build-runner --config /path/to/config.toml`.
 
 The standalone Codex adapter stays on the host with `environments: []`, isolated configuration and a restricted tool bridge. Native desktop chats have their own host tools and are governed by workflow instructions; **they do not provide the same enforced tool boundary**. See [architecture](docs/architecture.md) and [security limitations](SECURITY.md).
 
@@ -186,3 +198,7 @@ OSS_TEST_DOCKER=1 uv run pytest tests/test_docker.py -q
 Runner building only: `docker build -t oss-contributor-runner:0.1 src/oss_contributor/runtime` (does not require GitHub or Codex login). An optional live Codex test consumes account usage and uses fake GitHub writes; it is not part of CI. See [CONTRIBUTING.md](CONTRIBUTING.md).
 
 MIT licensed. Not affiliated with or endorsed by OpenAI or GitHub.
+
+## Local visual interface
+
+On macOS, double-click [open-ui.command](scripts/open-ui.command), or run `uv run oss-contributor ui --demo` to explore synthetic data. Use `ui --config PATH` for your workspace. The optional Chinese interface adds status, task search/details, feedback, initial setup and pause/resume; existing CLI commands remain available. See the [UI guide](docs/ui/README.md).

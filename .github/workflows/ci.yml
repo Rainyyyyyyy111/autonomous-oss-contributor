@@ -63,3 +63,25 @@ jobs:
       - run: uv run pytest tests/test_docker.py -q
         env:
           OSS_TEST_DOCKER: "1"
+      - name: Frozen quality gates and autonomous recovery rehearsal
+        run: |
+          uv run oss-contributor evaluate --output "$RUNNER_TEMP/controller-evaluation.json"
+          uv run oss-contributor rehearse --output "$RUNNER_TEMP/autopilot-rehearsal.json"
+      - name: Summarize synthetic acceptance evidence
+        if: always()
+        run: |
+          uv run python - <<'PY'
+          import json
+          import os
+          from pathlib import Path
+          with Path(os.environ["GITHUB_STEP_SUMMARY"]).open("a") as summary:
+              summary.write("## Synthetic controller acceptance\n\n")
+              summary.write("Real Docker execution; scripted native handoffs and in-memory GitHub.\n\n")
+              for name in ("controller-evaluation", "autopilot-rehearsal"):
+                  path = Path(os.environ["RUNNER_TEMP"]) / (name + ".json")
+                  if not path.is_file():
+                      summary.write(f"- {name}: no completed report\n")
+                      continue
+                  report = json.loads(path.read_text())
+                  summary.write(f"- {name}: `{json.dumps(report['metrics'], sort_keys=True)}`\n")
+          PY

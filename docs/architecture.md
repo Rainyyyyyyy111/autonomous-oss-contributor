@@ -17,6 +17,7 @@ The Python controller owns authorization, budgets, state transitions, verificati
 | `tool_guard.py`, `worker_tools.py`, `errors.py`, `retries.py` | Persistent monitored-call limits, typed failures and bounded safe-read retries; no blind mutation replay |
 | `accounting.py` | Pinned metering policy, cumulative observed usage, unknown coverage/prices, exact-input/model provenance and within-deadline finalization reserve |
 | `evaluation.py`, `resources/` | Frozen synthetic controller cases, Docker-only candidate validation and environment-matched offline comparison; no production authority |
+| `rehearsal.py` | Synthetic acceptance of real native controller recovery, gates, budgets and revisions; Docker execution, scripted handoffs and in-memory upstream; no operator configuration or live services |
 
 ## State and publication
 
@@ -39,8 +40,8 @@ The standalone `run` CLI uses this optional adapter. The primary desktop autopil
 ## Quality boundary
 
 1. Install the unchanged upstream and pass configured baseline tests/checks.
-2. Add a new regression file. Require pytest exit 1 and JUnit assertion failures on original source, without collection errors or skips in that regression.
-3. Preserve that regression while repairing Python source. Protect existing tests and configuration.
+2. Add one regression file. Python uses pytest and JUnit. JavaScript uses `node:test` and structured test events from a controller-supplied reporter. Require an assertion failure on original source and reject collection errors, skips and empty runs.
+3. Preserve that regression while repairing source. The controller checks the syntax of changed JavaScript files and protects existing tests, configuration and dependencies.
 4. In a new container, repeat installation/baseline, original regression failure, fixed regression success, and every configured full test/check command. Reject unexpected file mutation.
 5. Apply file/line limits and fresh publication evidence. Only the controller's actual report permits publication.
 
@@ -55,3 +56,7 @@ Workflow v0.3 adds a shared tool-activity guard. Standalone model callbacks are 
 A persisted monitor freezes task/repository/issue/PR identities. The controller and shared Engine enforce it before dispatch, observation, recovery and publication; scoped notices/acknowledgements do not affect other tasks. Full autopilot is a separate explicit runtime scope and still cannot extend the repository allowlist.
 
 Native cancellation remains an active job and holds the model reservation/serial slot until the coordinating App confirms termination. Handoff collection also requires that acknowledgement. Budget settlement is idempotent, including legacy failed-lease reconciliation. This is an explicit coordinator protocol, not cryptographic attestation of an App process.
+
+## Optional local UI
+
+`ui.py` and packaged `web/` assets add a loopback-only operator interface. Read projections use query-only SQLite without Store initialization/migration; Config validation and existing locked pause/resume remain authoritative on explicit writes. No task/model/GitHub dispatch is exposed. Existing CLI and offline dashboard stay available. See [UI boundaries](ui/README.md) and [Workflow v0.7](workflows/v0.7/README.md).

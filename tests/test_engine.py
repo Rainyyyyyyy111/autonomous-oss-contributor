@@ -220,12 +220,12 @@ def test_updated_upstream_requires_fresh_validation(rig):
     original = gh.base
     calls = 0
 
-    def base(repo):
+    def base(repo, branch=None):
         nonlocal calls
         calls += 1
         if calls >= 2:
             gh.sha = "c" * 40
-        return original(repo)
+        return original(repo, branch)
 
     gh.base = base
     task = run_issue(rig)
@@ -239,13 +239,13 @@ def test_upstream_change_to_affected_file_blocks_old_patch(rig):
     original = gh.base
     calls = 0
 
-    def base(repo):
+    def base(repo, branch=None):
         nonlocal calls
         calls += 1
         if calls >= 2:
             gh.sha = "c" * 40
             gh.files["calc.py"] += "\n# independently changed\n"
-        return original(repo)
+        return original(repo, branch)
 
     gh.base = base
     run_issue(rig)

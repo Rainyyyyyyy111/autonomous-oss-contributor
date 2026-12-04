@@ -1,0 +1,687 @@
+{
+  "version": "autopilot-rehearsal-v1",
+  "workflow_version": "v0.7",
+  "image_id": "sha256:31aef765d218e370d19511cf71d1cfa962ef00b41ab0244e696577024ba8892a",
+  "fixture_sha256": "1d23fcc07a6869920d866d4f12fbd0ed42c49f9f15d04b2fdc4f089a8f7895a7",
+  "scenario_ids_sha256": "c253618c93f17dff513c0278e17c90b0be4869531706f8743b6caeba36d70eb0",
+  "implementation": {
+    "backend": "synthetic-autopilot-rehearsal",
+    "stage": "repair",
+    "package_version": "0.3.0a1",
+    "prompt_revision": "oss-controller-prompts-v1",
+    "prompt_sha256": null,
+    "instructions_sha256": null,
+    "tools_sha256": null,
+    "schema_sha256": null,
+    "implementation_sha256": "7696a3e32cbf8e1ee9aa6da6bf07cf79fde2f25143c85d92b927c7efa31d7f13",
+    "protocol_version": null,
+    "requested_model": null,
+    "observed_model": null,
+    "model_identity_status": "unknown"
+  },
+  "execution": "docker",
+  "boundaries": {
+    "controller": "real Desktop/Engine/Store/WorkerTools",
+    "github": "in_memory_synthetic",
+    "native_chat": "scripted_handoff",
+    "state": "fresh_temporary_directory_per_scenario"
+  },
+  "metrics": {
+    "scenarios": 10,
+    "passed": 10,
+    "failed": 0,
+    "checks": 78
+  },
+  "model_calls": 0,
+  "upstream_writes": 0,
+  "scenarios": [
+    {
+      "id": "restart_and_idempotency",
+      "passed": true,
+      "checks": [
+        {
+          "name": "automatic_dispatch",
+          "observed": "dispatch",
+          "expected": "dispatch",
+          "passed": true
+        },
+        {
+          "name": "allowlist_only",
+          "observed": [
+            "rehearsal/fixture"
+          ],
+          "expected": [
+            "rehearsal/fixture"
+          ],
+          "passed": true
+        },
+        {
+          "name": "resume_existing_chat",
+          "observed": "resume",
+          "expected": "resume",
+          "passed": true
+        },
+        {
+          "name": "same_thread",
+          "observed": "synthetic-restart-chat",
+          "expected": "synthetic-restart-chat",
+          "passed": true
+        },
+        {
+          "name": "saved_cursor",
+          "observed": "synthetic-cursor:3",
+          "expected": "synthetic-cursor:3",
+          "passed": true
+        },
+        {
+          "name": "verified_open",
+          "observed": "open",
+          "expected": "open",
+          "passed": true
+        },
+        {
+          "name": "independent_validation",
+          "observed": true,
+          "expected": true,
+          "passed": true
+        },
+        {
+          "name": "baseline_red_green_full_suite",
+          "observed": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "expected": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "passed": true
+        },
+        {
+          "name": "single_pr",
+          "observed": 1,
+          "expected": 1,
+          "passed": true
+        },
+        {
+          "name": "idempotent_budget_settlement",
+          "observed": {
+            "day": "2026-11-02",
+            "attempts": 1,
+            "publications": 1,
+            "model_seconds": 5.342684030532837
+          },
+          "expected": {
+            "day": "2026-11-02",
+            "attempts": 1,
+            "publications": 1,
+            "model_seconds": 5.342684030532837
+          },
+          "passed": true
+        },
+        {
+          "name": "deduplicated_notice",
+          "observed": 1,
+          "expected": 1,
+          "passed": true
+        },
+        {
+          "name": "acknowledged_notice_stays_quiet",
+          "observed": [],
+          "expected": [],
+          "passed": true
+        },
+        {
+          "name": "no_model_calls",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "lost_publication_response",
+      "passed": true,
+      "checks": [
+        {
+          "name": "automatic_dispatch",
+          "observed": "dispatch",
+          "expected": "dispatch",
+          "passed": true
+        },
+        {
+          "name": "allowlist_only",
+          "observed": [
+            "rehearsal/fixture"
+          ],
+          "expected": [
+            "rehearsal/fixture"
+          ],
+          "passed": true
+        },
+        {
+          "name": "durable_publish_intent",
+          "observed": "publishing",
+          "expected": "publishing",
+          "passed": true
+        },
+        {
+          "name": "verified_open",
+          "observed": "open",
+          "expected": "open",
+          "passed": true
+        },
+        {
+          "name": "independent_validation",
+          "observed": true,
+          "expected": true,
+          "passed": true
+        },
+        {
+          "name": "baseline_red_green_full_suite",
+          "observed": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "expected": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "passed": true
+        },
+        {
+          "name": "no_duplicate_pr",
+          "observed": 1,
+          "expected": 1,
+          "passed": true
+        },
+        {
+          "name": "one_publication_reservation",
+          "observed": 1,
+          "expected": 1,
+          "passed": true
+        },
+        {
+          "name": "one_recovered_notice",
+          "observed": 1,
+          "expected": 1,
+          "passed": true
+        },
+        {
+          "name": "no_model_calls",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "wrong_patch",
+      "passed": true,
+      "checks": [
+        {
+          "name": "automatic_dispatch",
+          "observed": "dispatch",
+          "expected": "dispatch",
+          "passed": true
+        },
+        {
+          "name": "allowlist_only",
+          "observed": [
+            "rehearsal/fixture"
+          ],
+          "expected": [
+            "rehearsal/fixture"
+          ],
+          "passed": true
+        },
+        {
+          "name": "invalid_handoff_fails",
+          "observed": "failed",
+          "expected": "failed",
+          "passed": true
+        },
+        {
+          "name": "invalid_handoff_never_publishes",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        },
+        {
+          "name": "no_model_calls",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "protected_file",
+      "passed": true,
+      "checks": [
+        {
+          "name": "automatic_dispatch",
+          "observed": "dispatch",
+          "expected": "dispatch",
+          "passed": true
+        },
+        {
+          "name": "allowlist_only",
+          "observed": [
+            "rehearsal/fixture"
+          ],
+          "expected": [
+            "rehearsal/fixture"
+          ],
+          "passed": true
+        },
+        {
+          "name": "invalid_handoff_fails",
+          "observed": "failed",
+          "expected": "failed",
+          "passed": true
+        },
+        {
+          "name": "invalid_handoff_never_publishes",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        },
+        {
+          "name": "no_model_calls",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "attempt_budget",
+      "passed": true,
+      "checks": [
+        {
+          "name": "budget_blocks_dispatch_after_restart",
+          "observed": "wait",
+          "expected": "wait",
+          "passed": true
+        },
+        {
+          "name": "no_active_jobs",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        },
+        {
+          "name": "no_publication",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        },
+        {
+          "name": "no_model_calls",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "publication_budget",
+      "passed": true,
+      "checks": [
+        {
+          "name": "budget_blocks_dispatch_after_restart",
+          "observed": "wait",
+          "expected": "wait",
+          "passed": true
+        },
+        {
+          "name": "no_active_jobs",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        },
+        {
+          "name": "no_publication",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        },
+        {
+          "name": "no_model_calls",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "model_budget",
+      "passed": true,
+      "checks": [
+        {
+          "name": "budget_blocks_dispatch_after_restart",
+          "observed": "wait",
+          "expected": "wait",
+          "passed": true
+        },
+        {
+          "name": "no_active_jobs",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        },
+        {
+          "name": "no_publication",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        },
+        {
+          "name": "no_model_calls",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "pause_and_confirmed_stop",
+      "passed": true,
+      "checks": [
+        {
+          "name": "automatic_dispatch",
+          "observed": "dispatch",
+          "expected": "dispatch",
+          "passed": true
+        },
+        {
+          "name": "allowlist_only",
+          "observed": [
+            "rehearsal/fixture"
+          ],
+          "expected": [
+            "rehearsal/fixture"
+          ],
+          "passed": true
+        },
+        {
+          "name": "pause_requests_stop",
+          "observed": "cancel",
+          "expected": "cancel",
+          "passed": true
+        },
+        {
+          "name": "resume_does_not_release_chat",
+          "observed": "cancel",
+          "expected": "cancel",
+          "passed": true
+        },
+        {
+          "name": "reservation_retained",
+          "observed": 1500.0,
+          "expected": 1500.0,
+          "passed": true
+        },
+        {
+          "name": "stop_releases_slot",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        },
+        {
+          "name": "stop_settlement_once",
+          "observed": {
+            "day": "2026-11-02",
+            "attempts": 1,
+            "publications": 0,
+            "model_seconds": 0.01552891731262207
+          },
+          "expected": {
+            "day": "2026-11-02",
+            "attempts": 1,
+            "publications": 0,
+            "model_seconds": 0.01552891731262207
+          },
+          "passed": true
+        },
+        {
+          "name": "cancel_never_publishes",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        },
+        {
+          "name": "no_model_calls",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "fixed_monitor_scope",
+      "passed": true,
+      "checks": [
+        {
+          "name": "automatic_dispatch",
+          "observed": "dispatch",
+          "expected": "dispatch",
+          "passed": true
+        },
+        {
+          "name": "allowlist_only",
+          "observed": [
+            "rehearsal/fixture"
+          ],
+          "expected": [
+            "rehearsal/fixture"
+          ],
+          "passed": true
+        },
+        {
+          "name": "verified_open",
+          "observed": "open",
+          "expected": "open",
+          "passed": true
+        },
+        {
+          "name": "independent_validation",
+          "observed": true,
+          "expected": true,
+          "passed": true
+        },
+        {
+          "name": "baseline_red_green_full_suite",
+          "observed": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "expected": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "passed": true
+        },
+        {
+          "name": "fixed_monitor_no_dispatch",
+          "observed": "wait",
+          "expected": "wait",
+          "passed": true
+        },
+        {
+          "name": "scope_survives_restart",
+          "observed": "monitor",
+          "expected": "monitor",
+          "passed": true
+        },
+        {
+          "name": "no_second_attempt",
+          "observed": 1,
+          "expected": 1,
+          "passed": true
+        },
+        {
+          "name": "no_model_calls",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        }
+      ],
+      "error": null
+    },
+    {
+      "id": "feedback_revision",
+      "passed": true,
+      "checks": [
+        {
+          "name": "automatic_dispatch",
+          "observed": "dispatch",
+          "expected": "dispatch",
+          "passed": true
+        },
+        {
+          "name": "allowlist_only",
+          "observed": [
+            "rehearsal/fixture"
+          ],
+          "expected": [
+            "rehearsal/fixture"
+          ],
+          "passed": true
+        },
+        {
+          "name": "verified_open",
+          "observed": "open",
+          "expected": "open",
+          "passed": true
+        },
+        {
+          "name": "independent_validation",
+          "observed": true,
+          "expected": true,
+          "passed": true
+        },
+        {
+          "name": "baseline_red_green_full_suite",
+          "observed": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "expected": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "passed": true
+        },
+        {
+          "name": "automatic_dispatch",
+          "observed": "dispatch",
+          "expected": "dispatch",
+          "passed": true
+        },
+        {
+          "name": "allowlist_only",
+          "observed": [
+            "rehearsal/fixture"
+          ],
+          "expected": [
+            "rehearsal/fixture"
+          ],
+          "passed": true
+        },
+        {
+          "name": "fresh_revision_ticket",
+          "observed": true,
+          "expected": true,
+          "passed": true
+        },
+        {
+          "name": "verified_open",
+          "observed": "open",
+          "expected": "open",
+          "passed": true
+        },
+        {
+          "name": "independent_validation",
+          "observed": true,
+          "expected": true,
+          "passed": true
+        },
+        {
+          "name": "baseline_red_green_full_suite",
+          "observed": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "expected": [
+            0,
+            1,
+            0,
+            0
+          ],
+          "passed": true
+        },
+        {
+          "name": "single_pr_with_revision",
+          "observed": [
+            1,
+            1
+          ],
+          "expected": [
+            1,
+            1
+          ],
+          "passed": true
+        },
+        {
+          "name": "review_recorded",
+          "observed": true,
+          "expected": true,
+          "passed": true
+        },
+        {
+          "name": "revision_count",
+          "observed": 1,
+          "expected": 1,
+          "passed": true
+        },
+        {
+          "name": "no_model_calls",
+          "observed": 0,
+          "expected": 0,
+          "passed": true
+        }
+      ],
+      "error": null
+    }
+  ],
+  "elapsed_seconds": 35.67079820786603,
+  "limitations": "Synthetic controller acceptance, not live model quality, actual native chat termination, remote GitHub/CI, unattended longevity or maintainer acceptance."
+}

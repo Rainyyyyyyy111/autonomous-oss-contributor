@@ -2,9 +2,76 @@
 
 ## Unreleased
 
+- Publish the complete v0.28 source snapshot with one public configuration template, atomic first-time setup and installed-wheel checks. See [CHG-20261204-003](docs/workflows/changes/2026-12-04-003-configuration.md).
+- Preserve the single SQLite query for ordered task lists across the scheduler and status views. Share row decoding and test the query count with and without filters. See [CHG-20261204-004](docs/workflows/changes/2026-12-04-004-task-reads.md).
+
+- Configure the per-repository in-flight limit and retry one settled daily repair with an operator-corrected Python regression. See [Workflow v0.28](docs/workflows/v0.28/README.md).
+
 - Mark the hardened optimization checkpoint with annotated Git tag `v0.3.1-opt.1` (target commit `c582060`); retain Python package `0.3.0a1` and Workflow v0.6. See [CHG-20261204-001](docs/workflows/changes/2026-12-04-001-version-marker.md).
 
+- Support bounded JavaScript source repairs with a pinned Node.js regression and independent offline Docker verification. See [Workflow v0.27](docs/workflows/v0.27/README.md).
+
+- Read the daily coordination target from the configured new PR publication limit. See [Workflow v0.26](docs/workflows/v0.26/README.md).
+
+- Verify and publish an explicitly pinned regression update on its existing PR after a maintainer requests changes. See [Workflow v0.25](docs/workflows/v0.25/README.md).
+
+- Recover a retained first-repair patch in the original batch after an installation route change or for upstream-required regression placement. See [Workflow v0.24](docs/workflows/v0.24/README.md).
+
+- Give the Docker installation relay an opt-in route through a trusted HTTP CONNECT proxy on the host. Keep the existing PyPI hostname allowlist and offline tests. See [Workflow v0.23](docs/workflows/v0.23/README.md).
+
+- Recognize a maintainer’s assignment confirmation when GitHub verifies the configured contributor is the sole assignee. Targeted discovery can recheck the corresponding claim-related skip. See [Workflow v0.22](docs/workflows/v0.22/README.md).
+
+- Recover one explicitly authorized, ticket-bound PR revision to move its regression into an existing test class while preserving the prior source patch and existing tests. See [Workflow v0.21](docs/workflows/v0.21/README.md).
+
+- Give pinned GitHub archive downloads a separate retry window and let the Docker dependency install stage use up to ten minutes within its existing task deadline. Allow one explicit retry after a confirmed archive startup failure in the same extra PR batch. See [Workflow v0.20](docs/workflows/v0.20/README.md).
+
+- Keep ingesting GitHub notifications during a native repair and defer detailed PR observation until the repair slot is free. See [Workflow v0.20](docs/workflows/v0.20/README.md).
+
+- Restore PyPI installs when host DNS returns synthetic addresses. The Docker relay uses a verified HTTPS DNS fallback for the two existing PyPI hosts. See [Workflow v0.19](docs/workflows/v0.19/README.md).
+
+- Clarify monitored tool result fields and how native workers build a verified handoff from a workspace snapshot. See [CHG-20261127-004](docs/workflows/changes/2026-11-27-004-worker-handoff-guidance.md).
+
+- Recognize deterministic verdict and artifact-scope statements as product requirements during contribution preflight. See [CHG-20261127-005](docs/workflows/changes/2026-11-27-005-runtime-vs-authorship.md).
+
+- Recognize explicit pull request targets in numbered contribution instructions, including the combined push-and-open step. See [CHG-20261127-003](docs/workflows/changes/2026-11-27-003-numbered-pr-target.md).
+
+- Resume an independently validated assigned issue after a pre-write GitHub permission block using its original ticket, contributor account and extra PR request. See [Workflow v0.18](docs/workflows/v0.18/README.md).
+
+- Treat generic feature-branch and local checkout advice as setup guidance during contribution preflight. See [CHG-20261127-002](docs/workflows/changes/2026-11-27-002-feature-branch-advice.md).
+
+- Observe one existing PR on demand and support a scoped review that moves verified regression methods into an authorized upstream test class. See [Workflow v0.17](docs/workflows/v0.17/README.md).
+
+- Allow one explicit native retry for a settled safe-read failure within the same extra PR request. Retain the original regression and rerun independent verification. See [Workflow v0.16](docs/workflows/v0.16/README.md).
+
+- Allow a native repair to update literal expected values in one operator-authorized upstream test method, with a separate failing regression and independent verification. See [Workflow v0.15](docs/workflows/v0.15/README.md).
+
 - Harden reliability, file permissions and local query performance while preserving Workflow v0.6 contracts: keep verified publications recoverable on `RateLimited` in `desktop.finish()`, bound `WorkerTools._run()` retries by `worker_expires`, avoid misclassifying typed errors such as `RateLimited(404)` as HTTP 404, enforce `before_read`/deadlines on CI log fetches, handle already-exited process groups safely, eliminate SQLite N+1 queries and add indexes, close `0o600` atomic-write permission windows, speed up patch diffing, tolerate Docker CLI warnings in `evaluation.resolve_image()`, and handle DNS/non-blocking errors in the PyPI proxy. See [CHG-20261120-001](docs/workflows/changes/2026-11-20-001-reliability-perf-hardening.md).
+
+- Support an explicitly scoped issue assigned solely to the authenticated contributor, with a fresh ownership check at admission and publication. See [Workflow v0.14](docs/workflows/v0.14/README.md).
+
+- Independently revalidate an unchanged retained source handoff once within its original lease. Treat Grimp cache data produced by pristine checks as test output. See [Workflow v0.13](docs/workflows/v0.13/README.md).
+
+- Measure native safe-read time independently from controller ledger contention while checking the worker lease after accounting. See [CHG-20261113-005](docs/workflows/changes/2026-11-13-005-read-accounting.md).
+
+- Ignore branch deletion flags and threshold-setting terminology when detecting ambiguous PR base instructions. See [CHG-20261113-004](docs/workflows/changes/2026-11-13-004-branch-terms.md).
+
+- Recognize missing model-provider diagnostics in maintainer issue text while retaining independent contribution restrictions. See [CHG-20261113-003](docs/workflows/changes/2026-11-13-003-provider-diagnostics.md).
+
+- Run explicit requests for extra PRs against a per-request publication count, including recovery across days and follow-up revisions. The daily heartbeat retains its own budget. See [Workflow v0.12](docs/workflows/v0.12/README.md) and [CHG-20261113-002](docs/workflows/changes/2026-11-13-002-extra-requests.md).
+
+- Wait for native chat attachment before opening a repair workspace, distinguish read timeouts from lease expiry, and recognize offline test requirements. See [Workflow v0.11](docs/workflows/v0.11/README.md).
+
+- Support scoped discovery, screened native repairs and optional uncapped attempts, model time and open PR capacity. See [Workflow v0.10](docs/workflows/v0.10/README.md).
+
+- Scope periodic autopilot PR observations to configured repositories. See [Workflow v0.9](docs/workflows/v0.9/README.md).
+
+- Let worker bookkeeping wait briefly for a busy controller lock. See [CHG-20261106-002](docs/workflows/changes/2026-11-06-002-tool-lock.md).
+
+- Screen maintainer guidance, requested files and the target branch before reserving new repair attempts in both schedulers. Verify and publish against the admitted upstream branch. See [Workflow v0.8](docs/workflows/v0.8/README.md) and [CHG-20261106-001](docs/workflows/changes/2026-11-06-001-preflight.md).
+
+- Add a Docker-backed, offline `rehearse` command for 10 synthetic autopilot acceptance scenarios, CI acceptance summaries, and a source-backed project/résumé showcase. Preserve Workflow v0.7 and all live runtime contracts. See [CHG-20261102-004](docs/workflows/changes/2026-11-02-004-autopilot-rehearsal.md).
+
+- Add an optional Chinese local UI with overview, task search/details, scoped feedback, explicit first-time configuration and existing pause/resume controls. Ship browser assets with Python and a Finder launcher; preserve original CLI/autonomous paths, budgets and stop confirmation. See [Workflow v0.7](docs/workflows/v0.7/README.md) and [CHG-20261102-003](docs/workflows/changes/2026-11-02-003-local-ui.md).
 
 - Mark the reviewed source checkpoint with annotated Git tag `v0.3`; retain Python package `0.3.0a1` and Workflow v0.6. Record the actual tag target and authorized origin push scope in [CHG-20261102-002](docs/workflows/changes/2026-11-02-002-version-marker.md).
 

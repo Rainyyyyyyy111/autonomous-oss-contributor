@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import fcntl
 import json
+import re
 import sqlite3
 import time
 from contextlib import contextmanager
@@ -12,6 +13,12 @@ from zoneinfo import ZoneInfo
 from .config import Config
 from .models import Issue
 from .process import ContributorError
+
+
+def _decode_task(row: sqlite3.Row) -> dict:
+    task = dict(row)
+    task["data"] = json.loads(task["data"])
+    return task
 
 
 class Store:
@@ -32,6 +39,12 @@ class Store:
           CREATE TABLE IF NOT EXISTS usage(
             day TEXT PRIMARY KEY, attempts INTEGER NOT NULL DEFAULT 0,
             publications INTEGER NOT NULL DEFAULT 0, model_seconds REAL NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS extra_requests(
+            id TEXT PRIMARY KEY, target INTEGER NOT NULL CHECK(target > 0),
+            attempts INTEGER NOT NULL DEFAULT 0, model_seconds REAL NOT NULL DEFAULT 0);
+          CREATE TABLE IF NOT EXISTS extra_publications(
+            task INTEGER PRIMARY KEY, request_id TEXT NOT NULL REFERENCES extra_requests(id));
+          CREATE INDEX IF NOT EXISTS extra_publications_request ON extra_publications(request_id);
           CREATE TABLE IF NOT EXISTS events(
             id INTEGER PRIMARY KEY, task INTEGER, name TEXT, data TEXT, created REAL);
           CREATE TABLE IF NOT EXISTS processed(task INTEGER, event TEXT, PRIMARY KEY(task,event));
@@ -120,12 +133,18 @@ class Store:
         return visible
 
     @contextmanager
-    def lock(self):
+    def lock(self, *, wait_seconds: float = 0):
         with (self.home / "worker.lock").open("a+") as stream:
-            try:
-                fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            except BlockingIOError:
-                raise ContributorError("another worker is running") from None
+            deadline = time.monotonic() + wait_seconds
+            while True:
+                try:
+                    fcntl.flock(stream, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    break
+                except BlockingIOError:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise ContributorError("another worker is running") from None
+                    time.sleep(min(0.1, remaining))
             try:
                 yield
             finally:
@@ -199,18 +218,14 @@ class Store:
         row = self.db.execute("SELECT * FROM tasks WHERE id=?", (task_id,)).fetchone()
         if row is None:
             raise ContributorError(f"unknown task {task_id}")
-        return {**dict(row), "data": json.loads(row["data"])}
+        return _decode_task(row)
 
     def tasks(self, statuses: tuple[str, ...] | None = None) -> list[dict]:
         query = "SELECT * FROM tasks"
-        args: tuple = ()
         if statuses:
             query += " WHERE status IN (" + ",".join("?" for _ in statuses) + ")"
-            args = statuses
-        return [
-            {**dict(row), "data": json.loads(row["data"])}
-            for row in self.db.execute(query + " ORDER BY id", args).fetchall()
-        ]
+        rows = self.db.execute(query + " ORDER BY id", statuses or ())
+        return [_decode_task(row) for row in rows]
 
     def update(self, task_id: int, status: str | None = None, **data):
         with self.db:
@@ -231,6 +246,44 @@ class Store:
             if row
             else {"day": day, "attempts": 0, "publications": 0, "model_seconds": 0}
         )
+
+    def extra_request(self, request_id: str, target: int | None = None) -> dict:
+        if not re.fullmatch(r"[a-zA-Z0-9][a-zA-Z0-9_-]{0,95}", request_id):
+            raise ContributorError("invalid extra request ID")
+        if target is not None:
+            if target < 1:
+                raise ContributorError("an extra request requires a positive PR count")
+            with self.db:
+                self.db.execute("INSERT OR IGNORE INTO extra_requests(id,target) VALUES(?,?)",
+                                (request_id, target))
+        row = self.db.execute("SELECT * FROM extra_requests WHERE id=?", (request_id,)).fetchone()
+        if row is None:
+            raise ContributorError("unknown extra request ID")
+        if target is not None and row["target"] != target:
+            raise ContributorError("this extra request already has a different PR count")
+        slots, published = self.db.execute(
+            """SELECT COUNT(*), COUNT(json_extract(t.data,'$.pr.url'))
+               FROM extra_publications p JOIN tasks t ON t.id=p.task WHERE p.request_id=?""",
+            (request_id,),
+        ).fetchone()
+        return {**dict(row), "reserved": slots, "published": published, "available": row["target"] - slots}
+
+    def reserve_extra_publication(self, request_id: str, task_id: int) -> bool:
+        """One lifetime slot per issue, including unknown remote outcomes after a crash."""
+        with self.db:
+            self.db.execute(
+                """INSERT OR IGNORE INTO extra_publications(task,request_id)
+                   SELECT t.id,r.id FROM tasks t JOIN extra_requests r
+                     ON r.id=json_extract(t.data,'$.extra_request')
+                   WHERE t.id=? AND r.id=? AND
+                     (SELECT COUNT(*) FROM extra_publications WHERE request_id=r.id)<r.target""",
+                (task_id, request_id),
+            )
+            return self.db.execute("SELECT 1 FROM extra_publications WHERE task=? AND request_id=?",
+                                   (task_id, request_id)).fetchone() is not None
+
+    def has_extra_reservation(self, task_id: int) -> bool:
+        return self.db.execute("SELECT 1 FROM extra_publications WHERE task=?", (task_id,)).fetchone() is not None
 
     def transition(self, task_id: int, allowed: tuple[str, ...], status: str, **data) -> bool:
         """An observed terminal state or concurrent update must not be overwritten."""
@@ -262,9 +315,9 @@ class Store:
 
     def reserve(self, kind: str, amount: float = 1, *, day: str | None = None) -> bool:
         caps = {
-            "attempts": self.config.limits.attempts_per_day,
+            "attempts": self.config.limits.attempt_limit,
             "publications": self.config.limits.prs_per_day,
-            "model_seconds": self.config.limits.model_seconds_per_day,
+            "model_seconds": self.config.limits.model_time_limit,
         }
         if kind not in caps:
             raise ValueError(kind)

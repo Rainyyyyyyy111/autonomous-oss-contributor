@@ -24,6 +24,8 @@ def main():
             assert f"oss_contributor/runtime/{resource}" in names, resource
         assert "oss_contributor/skills/oss-contributor/SKILL.md" in names
         assert "oss_contributor/resources/controller-eval-v1.json" in names
+        for asset in ("index.html", "style.css", "app.js", "favicon.svg"):
+            assert f"oss_contributor/web/{asset}" in names
         assert any(name.endswith("/licenses/LICENSE") for name in names)
         assert not any("auth.json" in name or ".sqlite" in name for name in names)
 
@@ -48,8 +50,17 @@ def main():
             check=True,
         )
         subprocess.run([str(python), "-I", "-c",
-                        "from oss_contributor.evaluation import load_corpus; assert len(load_corpus()['cases']) == 14"],
+                        "from oss_contributor.evaluation import load_corpus; "
+                        "from oss_contributor.rehearsal import SCENARIOS; "
+                        "assert len(load_corpus()['cases']) == 14; assert len(SCENARIOS) == 10"],
                        cwd=work, check=True)
+        subprocess.run([str(python), "-I", "-c",
+                        "from pathlib import Path; from oss_contributor.ui import ASSETS, LocalUI; "
+                        "assert (ASSETS / 'app.js').is_file(); "
+                        "assert LocalUI(Path('never-created.toml'), demo=True).state()['demo']"],
+                       cwd=work, check=True)
+        subprocess.run([str(cli), "ui", "--help"], cwd=work, check=True, stdout=subprocess.DEVNULL)
+        subprocess.run([str(cli), "rehearse", "--help"], cwd=work, check=True, stdout=subprocess.DEVNULL)
         subprocess.run([str(cli), "--help"], cwd=work, check=True, stdout=subprocess.DEVNULL)
         config = work / "config.toml"
         subprocess.run(
@@ -57,6 +68,18 @@ def main():
             cwd=work,
             check=True,
             stdout=subprocess.DEVNULL,
+        )
+        assert config.read_bytes() == (root / "config.example.toml").read_bytes(), (
+            "Installed CLI must generate the public example exactly"
+        )
+        subprocess.run(
+            [
+                str(python), "-I", "-c",
+                "from pathlib import Path; from oss_contributor.config import Config, load_config; "
+                "assert load_config(Path('config.toml')) == Config(), 'Example differs from defaults'",
+            ],
+            cwd=work,
+            check=True,
         )
         # Redirect every state write away from the user's actual state directory.
         config.write_text(

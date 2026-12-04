@@ -1,11 +1,14 @@
 from __future__ import annotations
 
+import os
 import re
+import tempfile
 import tomllib
+from importlib.resources import files
 from pathlib import Path
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, field_validator
+from pydantic import Field, field_validator, model_serializer, model_validator
 
 from .accounting import MeteringPolicy
 from .models import StrictModel
@@ -18,6 +21,8 @@ def default_home() -> Path:
 
 
 class Limits(StrictModel):
+    unlimited_capacity: bool = False
+
     finalization_seconds: int = Field(300, ge=0, le=1800)
     tools: ToolPolicy = Field(default_factory=ToolPolicy)
     retries: RetryPolicy = Field(default_factory=RetryPolicy)
@@ -27,10 +32,23 @@ class Limits(StrictModel):
     model_seconds_per_day: int = Field(7200, ge=1)
     revisions_per_pr: int = Field(2, ge=0, le=10)
     open_prs: int = Field(3, ge=1, le=20)
+    open_prs_per_repo: int = Field(1, ge=1, le=20)
     max_files: int = Field(5, ge=2, le=20)
     max_lines: int = Field(200, ge=1, le=2000)
     publication_recovery_attempts: int = Field(5, ge=1, le=100)
     publication_recovery_seconds: int = Field(86400, ge=1)
+
+    @property
+    def attempt_limit(self) -> float:
+        return float("inf") if self.unlimited_capacity else self.attempts_per_day
+
+    @property
+    def model_time_limit(self) -> float:
+        return float("inf") if self.unlimited_capacity else self.model_seconds_per_day
+
+    @property
+    def open_pr_limit(self) -> float:
+        return float("inf") if self.unlimited_capacity else self.open_prs
 
 
 class Discovery(StrictModel):
@@ -98,9 +116,62 @@ class Repository(StrictModel):
         return value
 
 
+class AssignedIssue(StrictModel):
+    repository: str
+    number: int = Field(ge=1)
+    login: str = Field(min_length=1, max_length=39)
+
+
+class TestExpectationEdit(StrictModel):
+    repository: str
+    number: int = Field(ge=1)
+    path: str = Field(pattern=r"^(?:[A-Za-z0-9_][A-Za-z0-9_.-]*/)*[A-Za-z0-9_][A-Za-z0-9_.-]*\.py$")
+    class_name: str = Field(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    method: str = Field(pattern=r"^test_[A-Za-z0-9_]+$")
+    replacement: str | None = Field(default=None, pattern=r"^test_[A-Za-z0-9_]+$")
+
+
+class RegressionPlacement(StrictModel):
+    repository: str
+    number: int = Field(ge=1)
+    pull_request: int = Field(ge=1)
+    methods: list[str] = Field(min_length=1, max_length=3)
+    unchanged_anchor: TestExpectationEdit | None = None
+
+    @field_validator("methods")
+    @classmethod
+    def valid_methods(cls, methods: list[str]) -> list[str]:
+        if len(set(methods)) != len(methods) or any(not re.fullmatch(r"test_[A-Za-z0-9_]+", name) for name in methods):
+            raise ValueError("embedded regression names must be distinct pytest methods")
+        return methods
+
+    @model_validator(mode="after")
+    def validate_anchor(self):
+        if anchor := self.unchanged_anchor:
+            if (anchor.repository.lower(), anchor.number) != (self.repository.lower(), self.number) or anchor.replacement:
+                raise ValueError("unchanged regression anchor must match its issue and retain its method name")
+        return self
+
+    @model_serializer(mode="wrap")
+    def serialize_placement(self, handler):
+        data = handler(self)
+        if self.unchanged_anchor is None:
+            data.pop("unchanged_anchor", None)
+        return data
+
+
+class ReviewByMerge(StrictModel):
+    repository: str
+    pull_request: int = Field(ge=1)
+    comment: int = Field(ge=1)
+    login: str
+    merged_pull_request: int = Field(ge=1)
+
+
 class Config(StrictModel):
     state_dir: Path = Field(default_factory=default_home)
     timezone: str = "Asia/Singapore"
+    pypi_host_proxy_port: int | None = Field(None, strict=True, ge=1, le=65535)
     codex_version: str = "0.140.0"
     model: str | None = None
     metering: MeteringPolicy = Field(default_factory=MeteringPolicy)
@@ -109,11 +180,42 @@ class Config(StrictModel):
     discovery: Discovery = Field(default_factory=lambda: Discovery())
     notifications: Notifications = Field(default_factory=lambda: Notifications())
     repositories: list[Repository] = []
+    assigned_issue: AssignedIssue | None = None
+    test_expectation_edit: TestExpectationEdit | None = None
+    regression_placement: RegressionPlacement | None = None
+    review_by_merge: ReviewByMerge | None = None
+    reviewed_revision_sha256: str | None = Field(None, pattern=r"^[a-f0-9]{64}$")
+
+    def placement_for(self, repository: str, number: int, pull_request: int | None) -> RegressionPlacement | None:
+        placement = self.regression_placement
+        if placement and (placement.repository.lower(), placement.number, placement.pull_request) == (
+            repository.lower(), number, pull_request,
+        ):
+            return placement
+        return None
+
+    def assignment_for(self, repository: str, number: int) -> str | None:
+        target = self.assigned_issue
+        if target and repository.lower() == target.repository.lower() and number == target.number:
+            return target.login
+        return None
+
+    def expectation_edit_for(self, repository: str, number: int, pull_request: int | None = None) -> TestExpectationEdit | None:
+        placement = self.placement_for(repository, number, pull_request)
+        if placement and placement.unchanged_anchor:
+            return placement.unchanged_anchor
+        edit = self.test_expectation_edit
+        if edit and repository.lower() == edit.repository.lower() and number == edit.number:
+            return edit
+        return None
 
     @field_validator("timezone")
     @classmethod
     def valid_timezone(cls, value: str) -> str:
-        ZoneInfo(value)
+        try:
+            ZoneInfo(value)
+        except ZoneInfoNotFoundError:
+            raise ValueError("unknown IANA time zone") from None
         return value
 
     @field_validator("repositories")
@@ -128,79 +230,23 @@ class Config(StrictModel):
         return next((r for r in self.repositories if r.name.lower() == name.lower()), None)
 
 
-TEMPLATE = """# No repository is authorized until explicitly added below.
-timezone = "Asia/Singapore"
-codex_version = "0.140.0"
-# model = "your available Codex model"  # otherwise use the account default
-
-[limits]
-attempts_per_day = 3
-prs_per_day = 1
-task_seconds = 1800
-finalization_seconds = 300  # capped at one third of the attempt; included in task_seconds
-model_seconds_per_day = 7200
-revisions_per_pr = 2
-open_prs = 3
-max_files = 5
-max_lines = 200
-publication_recovery_attempts = 5
-publication_recovery_seconds = 86400
-
-[limits.tools]
-max_steps = 120
-max_repeated_calls = 4
-max_no_progress = 20
-
-[limits.retries]
-max_attempts = 3
-max_retries = 6
-max_elapsed_seconds = 15
-attempt_timeout_seconds = 5
-base_delay_seconds = 0.5
-max_delay_seconds = 2
-
-[metering]
-# Optional observed limits; provider telemetry can arrive after consumption.
-# max_observed_tokens_per_call = 100000
-# max_estimated_usd_per_call = "1.00"
-# Prices are operator-supplied USD estimates per million tokens; no built-in prices.
-# [metering.prices.your-model]
-# input_usd_per_million = "..."
-# cached_input_usd_per_million = "..."
-# output_usd_per_million = "..."
-
-[memory]
-ttl_days = 90
-max_context_records = 200
-
-[discovery]
-min_stars = 500
-pushed_days = 30
-max_repositories = 50
-issues_per_repo = 10
-interval_seconds = 3600
-watch_seconds = 600
-min_issue_age_hours = 24
-include_unlabelled = true
-
-[notifications]
-enabled = true
-desktop_alerts = true
-poll_seconds = 60
-lookback_days = 7
-max_pages = 10
-
-# [[repositories]]
-# name = "your-account/your-test-repository"
-# image = "oss-contributor-runner:0.1"
-# install = [["python", "-m", "pip", "install", "-e", ".[test]"]]
-# tests = [["python", "-m", "pytest", "-q"]]
-# checks = [["python", "-m", "ruff", "check", "."]]
-# contribution_policy_reviewed = true
-# cla_completed = false
-"""
+TEMPLATE = files(__package__).joinpath("resources", "config.example.toml").read_text(encoding="utf-8")
 
 
 def load_config(path: Path) -> Config:
     with path.open("rb") as stream:
         return Config.model_validate(tomllib.load(stream))
+
+
+def create_config_file(path: Path, content: str) -> None:
+    """Publish a complete private configuration only when the destination is absent."""
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    with tempfile.NamedTemporaryFile(
+        mode="w", encoding="utf-8", dir=path.parent, prefix=".oss-config-"
+    ) as stream:
+        os.fchmod(stream.fileno(), 0o600)
+        stream.write(content)
+        stream.flush()
+        os.fsync(stream.fileno())
+        # A hard link publishes the finished inode atomically and refuses an existing name.
+        os.link(stream.name, path)

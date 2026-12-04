@@ -13,19 +13,30 @@ from pathlib import Path
 from typing import Any
 
 from .config import Repository
-from .errors import Cancelled, EnvironmentFailure, InvalidArguments, PermissionDenied
+from .errors import (
+    Cancelled,
+    CommandTimeout,
+    EnvironmentFailure,
+    InvalidArguments,
+    PermissionDenied,
+)
 from .models import CommandResult
 from .process import ContributorError, run_command
-from .safety import BINARY_PREFIX, MAX_ARCHIVE, PROTECTED, is_test, safe_path
+from .safety import BINARY_PREFIX, MAX_ARCHIVE, PROTECTED, SOURCE_SUFFIXES, is_test, safe_path
 
 RUNTIME = Path(__file__).parent / "runtime"
+COMMAND_TIMEOUT_SECONDS = 120
+INSTALL_TIMEOUT_SECONDS = 600
 
 
 class DockerSandbox:
     def __init__(
-        self, repo: Repository, files: dict[str, str], deadline: float, owner: str | None = None
+        self, repo: Repository, files: dict[str, str], deadline: float, owner: str | None = None,
+        *, host_proxy_port: int | None = None,
     ):
         self.repo, self.files, self.deadline = repo, files, deadline
+        self.host_proxy_port = host_proxy_port
+        self.read_deadline: float | None = None
         self.name = "oss-worker-" + uuid.uuid4().hex
         self.network = self.name + "-internal"
         self.proxy = self.name + "-proxy"
@@ -48,13 +59,19 @@ class DockerSandbox:
                 run_command(["docker", *removal, *ids], timeout=30, check=True)
 
     def remaining(self) -> float:
-        left = self.deadline - time.monotonic()
+        now = time.monotonic()
+        left = self.deadline - now
         if left <= 0:
             raise Cancelled("task deadline exceeded")
+        if self.read_deadline is not None:
+            left = min(left, self.read_deadline - now)
+            if left <= 0:
+                raise CommandTimeout("safe-read attempt deadline exceeded")
         return left
 
     def docker(
-        self, *args: str, input_text: str | None = None, output: int = 100_000, check: bool = True
+        self, *args: str, input_text: str | None = None, output: int = 100_000,
+        check: bool = True, timeout: float = COMMAND_TIMEOUT_SECONDS,
     ) -> CommandResult:
         parameters = list(args)
         if parameters[:2] in (["volume", "create"], ["network", "create"]) or parameters[:1] == [
@@ -64,7 +81,7 @@ class DockerSandbox:
             parameters[position:position] = ["--label", f"oss-contributor-owner={self.owner}"]
         return run_command(
             ["docker", *parameters],
-            timeout=min(120, self.remaining()),
+            timeout=min(timeout, self.remaining()),
             input_text=input_text,
             check=check,
             max_output=output,
@@ -192,6 +209,10 @@ class DockerSandbox:
 
     @contextmanager
     def install_network(self):
+        proxy_env = (
+            ["--env", f"OSS_PYPI_HOST_PROXY_PORT={self.host_proxy_port}"]
+            if self.host_proxy_port is not None else []
+        )
         try:
             self.docker(
                 "run",
@@ -209,6 +230,7 @@ class DockerSandbox:
                 "--security-opt=no-new-privileges",
                 "--pids-limit=32",
                 "--memory=128m",
+                *proxy_env,
                 "oss-contributor-runner:0.1",
                 "/usr/local/bin/python",
                 "-I",
@@ -226,17 +248,26 @@ class DockerSandbox:
         if not self.repo.install:
             return []
         results = []
-        with self.install_network():
-            for argv in self.repo.install:
-                result = self.command(argv, installation=True)
-                results.append(result)
-                if result.code:
-                    raise EnvironmentFailure(
-                        f"dependency installation failed: {result.output[-3000:]}"
-                    )
+        deadline = min(self.deadline, time.monotonic() + INSTALL_TIMEOUT_SECONDS)
+        try:
+            with self.install_network():
+                for argv in self.repo.install:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        raise CommandTimeout("dependency installation deadline exceeded")
+                    result = self.command(argv, installation=True, timeout=remaining)
+                    results.append(result)
+                    if result.code:
+                        raise EnvironmentFailure(
+                            f"dependency installation failed: {result.output[-3000:]}"
+                        )
+        except CommandTimeout as exc:
+            raise EnvironmentFailure("dependency installation timed out") from exc
         return results
 
-    def command(self, argv: list[str], installation: bool = False) -> CommandResult:
+    def command(
+        self, argv: list[str], installation: bool = False, *, timeout: float = COMMAND_TIMEOUT_SECONDS
+    ) -> CommandResult:
         if (
             not argv
             or len(argv) > 100
@@ -254,9 +285,11 @@ class DockerSandbox:
                 "--env",
                 "PIP_INDEX_URL=https://pypi.org/simple",
                 "--env",
+                "UV_CONCURRENT_DOWNLOADS=8",
+                "--env",
                 "NO_PROXY=",
             ]
-        result = self.docker(*args, self.name, *argv, check=False)
+        result = self.docker(*args, self.name, *argv, check=False, timeout=timeout)
         return result.model_copy(update={"argv": argv})
 
     def bridge(self, action: str, **params) -> Any:
@@ -309,9 +342,9 @@ class DockerSandbox:
                 raise InvalidArguments("invalid changes")
             for path, content in changes.items():
                 safe_path(path)
-                if PROTECTED.search(path) or is_test(path) or not path.endswith(".py"):
+                if PROTECTED.search(path) or is_test(path) or not path.endswith(SOURCE_SUFFIXES):
                     raise PermissionDenied(
-                        "agent may only edit Python source, not tests or configuration"
+                        "agent may only edit Python or JavaScript source"
                     )
                 if content is not None and not isinstance(content, str):
                     raise InvalidArguments("invalid content")

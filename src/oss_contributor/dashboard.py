@@ -62,9 +62,9 @@ def render(data: dict) -> str:
     outcomes = Counter(r["state"] for r in data["outcomes"])
     budgets = health["budget_remaining"]
     cards = [("当前状态 / Status", health["reason"]),
-             ("剩余尝试 / Attempts left", budgets["attempts"]),
+             ("剩余尝试 / Attempts left", "∞" if budgets["attempts"] is None else budgets["attempts"]),
              ("剩余发布 / PRs left", budgets["publications"]),
-             ("模型分钟 / Model minutes left", round(budgets["model_seconds"] / 60, 1))]
+             ("模型分钟 / Model minutes left", "∞" if budgets["model_seconds"] is None else round(budgets["model_seconds"] / 60, 1))]
     parts = ["<!doctype html><html lang='zh-CN'><meta charset='utf-8'>",
              "<meta name='viewport' content='width=device-width,initial-scale=1'>",
              "<meta http-equiv='Content-Security-Policy' content=\"default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'\">",

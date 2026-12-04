@@ -26,6 +26,8 @@ class RetryPolicy(BaseModel):
     max_retries: int = Field(6, ge=0, le=20)
     max_elapsed_seconds: float = Field(15, gt=0, le=30)
     attempt_timeout_seconds: float = Field(5, gt=0, le=30)
+    archive_max_elapsed_seconds: float = Field(240, gt=0, le=600)
+    archive_attempt_timeout_seconds: float = Field(120, gt=0, le=300)
     base_delay_seconds: float = Field(0.5, ge=0, le=5)
     max_delay_seconds: float = Field(2, ge=0, le=5)
 
@@ -44,12 +46,14 @@ class RetryBudget:
 
 def retry_read[T](operation: Callable[[float | None], T], *, safe: bool, policy: RetryPolicy,
                reserve: Callable[[], bool], deadline: float | None = None,
+               max_elapsed_seconds: float | None = None, attempt_timeout_seconds: float | None = None,
                check: Callable = lambda: None, on_error: Callable = lambda info: None,
                clock: Callable = time.monotonic, sleep: Callable = time.sleep,
                jitter: Callable = random.random) -> T:
     # Non-idempotent operations keep their original deadline and run exactly once.
-    end = min(deadline if deadline is not None else float("inf"),
-              clock() + policy.max_elapsed_seconds) if safe else deadline
+    window = policy.max_elapsed_seconds if max_elapsed_seconds is None else max_elapsed_seconds
+    attempt_timeout = policy.attempt_timeout_seconds if attempt_timeout_seconds is None else attempt_timeout_seconds
+    end = min(deadline if deadline is not None else float("inf"), clock() + window) if safe else deadline
 
     def exhausted(reason, cause):
         error = RetryExhausted(reason)
@@ -59,11 +63,13 @@ def retry_read[T](operation: Callable[[float | None], T], *, safe: bool, policy:
     for attempt in range(policy.max_attempts):
         check()
         if end is not None and clock() >= end:
+            if safe and (deadline is None or clock() < deadline):
+                exhausted("safe-read retry time window exhausted", None)
             error = Cancelled("operation deadline exceeded")
             on_error(classify_error(error))
             raise error
         try:
-            attempt_end = min(end, clock() + policy.attempt_timeout_seconds) if safe else end
+            attempt_end = min(end, clock() + attempt_timeout) if safe else end
             result = operation(attempt_end)
             if safe and attempt_end is not None and clock() > attempt_end:
                 raise CommandTimeout("safe-read attempt deadline exceeded")

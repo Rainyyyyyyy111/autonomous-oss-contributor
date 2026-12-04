@@ -10,6 +10,7 @@ from oss_contributor.desktop import Desktop, Handoff
 from oss_contributor.engine import Engine
 from oss_contributor.environments import Environments
 from oss_contributor.errors import TransientFailure
+from oss_contributor.javascript import check_javascript_report, javascript_regression_argv
 from oss_contributor.models import Assessment, Repair
 from oss_contributor.process import ContributorError
 from oss_contributor.retries import RetryPolicy
@@ -127,6 +128,85 @@ def test_native_handoff_uses_real_clean_docker_without_cli_model(rig):
     assert len(github.published) == 1  # GitHub boundary remains simulated.
 
 
+def test_native_javascript_handoff_uses_real_clean_docker(rig):
+    from pathlib import Path
+
+    config, store, github, codex, _ = rig
+    repo = config.repositories[0]
+    repo.image = os.environ.get("OSS_TEST_RUNNER_IMAGE", repo.image)
+    repo.tests = [["node", "--test", "tests/existing.test.cjs"]]
+    github.files = {
+        "src/calc.cjs": "exports.add = (a, b) => a - b;\n",
+        "tests/existing.test.cjs": (
+            "const test = require('node:test');\n"
+            "const assert = require('node:assert/strict');\n"
+            "const {add} = require('../src/calc.cjs');\n"
+            "test('zero', () => assert.equal(add(0, 0), 0));\n"
+        ),
+        "vite.config.mjs": "export default {};\n",
+    }
+    github.issue_value.body += "\nThe fix requires changing src/calc.cjs."
+    desktop = Desktop(Engine(config, store, github, codex, DockerSandbox))
+    action = desktop.tick()
+    assert action["action"] == "dispatch"
+    desktop.attach(action["ticket"], "fixture-javascript-chat")
+    job = desktop.job(action["ticket"])["data"]
+    path = job["javascript_regression_path"]
+    fixed = "exports.add = (a, b) => a + b;\n"
+    regression = github.files["tests/existing.test.cjs"].replace(
+        "test('zero', () => assert.equal(add(0, 0), 0));",
+        "test('positive addition', () => assert.equal(add(2, 3), 5));",
+    )
+    with WorkerTools(action["job_path"], github=github) as worker:
+        worker.tool("regression_write", {"path": path, "content": regression})
+        assert worker.tool("sandbox_exec", {"argv": ["node", "--test", path]})["code"] == 1
+        worker.tool("repo_apply", {"changes": {"src/calc.cjs": fixed}})
+        assert worker.tool("sandbox_exec", {"argv": ["node", "--test", path]})["code"] == 0
+    desktop.confirm_stopped(action["ticket"], "fixture-javascript-chat")
+    handoff = Handoff(
+        ticket=action["ticket"], outcome="fixed",
+        assessment=Assessment(suitable=True, reason="small arithmetic bug", evidence=["wrong operator"],
+                              reproduction="add(2,3)", expected_scope=["src/calc.cjs"], validation="node:test"),
+        repair=Repair(summary="Use addition", root_cause="subtraction operator", evidence=["regression"]),
+        changes={"src/calc.cjs": fixed, path: regression},
+    )
+    result = Path(action["handoff_path"])
+    result.write_text(handoff.model_dump_json())
+    desktop.finish(action["ticket"], result)
+    task = store.get(action["task_id"])
+    assert task["status"] == "open", task["data"].get("reason")
+    assert task["data"]["regression_path"] == path
+    assert [cmd["code"] for cmd in task["data"]["report"]["commands"]] == [0, 1, 0, 0, 0, 0]
+    assert len(github.published) == 1 and not codex.calls
+
+
+def test_node_regression_rejects_runtime_failure_skips_and_fake_output():
+    repo = Repository(name="owner/fixture", image=os.environ.get("OSS_TEST_RUNNER_IMAGE", "oss-contributor-runner:0.1"), install=[])
+    path = "tests/candidate.test.cjs"
+    test_import = "const test = require('node:test');\n"
+    with DockerSandbox(repo, {}, time.monotonic() + 90) as box:
+        for protected in ("vite.config.mjs", "src/calc.spec.mjs", "tests/existing.test.cjs"):
+            with pytest.raises(ContributorError, match="only edit"):
+                box.tool("repo_apply", {"changes": {protected: "pass"}}, writable=True)
+        for content, red in (
+            ("require('./missing.cjs');", True),
+            (test_import + "test('runtime error', () => { throw new TypeError('AssertionError'); });", True),
+            (test_import + "test('skipped', {skip: true}, () => {});", False),
+            ("console.log(JSON.stringify({test: true, passed: true}));", False),
+        ):
+            box.apply({path: content})
+            result = box.command(javascript_regression_argv(path))
+            with pytest.raises(ContributorError):
+                check_javascript_report(result, expect_failure=red)
+        box.apply({path: test_import + (
+            "const assert = require('node:assert/strict');\n"
+            "test('parent', async t => {\n"
+            "    await t.test('child', () => assert.equal(1, 2));\n"
+            "});\n"
+        )})
+        check_javascript_report(box.command(javascript_regression_argv(path)), expect_failure=True)
+
+
 def test_native_guard_observes_real_docker_edits_and_stops_repetition(rig):
     config, store, github, codex, _ = rig
     config.limits.task_seconds = 90
@@ -190,6 +270,7 @@ def test_frozen_controller_evaluation_with_real_docker():
 
 def test_installation_network_allows_pypi_and_denies_other_hosts(monkeypatch):
     image = os.environ.get("OSS_TEST_RUNNER_IMAGE", "oss-contributor-runner:0.1")
+    host_proxy = os.environ.get("OSS_TEST_PYPI_HOST_PROXY_PORT")
     if image != "oss-contributor-runner:0.1":
         # Same runtime Dockerfile, private test tag for both worker and proxy.
         # This avoids retagging or replacing the operator's production proxy image.
@@ -204,7 +285,10 @@ def test_installation_network_allows_pypi_and_denies_other_hosts(monkeypatch):
         image=image,
         install=[["python", "-m", "pip", "install", "--no-cache-dir", "six==1.17.0"]],
     )
-    with DockerSandbox(repo, BASE, time.monotonic() + 120) as box:
+    with DockerSandbox(
+        repo, BASE, time.monotonic() + 120,
+        host_proxy_port=int(host_proxy) if host_proxy else None,
+    ) as box:
         results = box.install()
         assert results[0].code == 0
         assert (
@@ -229,6 +313,13 @@ def test_installation_network_allows_pypi_and_denies_other_hosts(monkeypatch):
                 ]
             )
             assert bypass.code != 0
+            if host_proxy:
+                gateway = box.command([
+                    "python", "-c",
+                    "import socket, sys; socket.create_connection(('host.docker.internal', int(sys.argv[1])), timeout=1)",
+                    host_proxy,
+                ])
+                assert gateway.code != 0
         assert (
             box.command(
                 [

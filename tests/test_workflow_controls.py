@@ -64,9 +64,9 @@ def test_stop_during_publication_preflight_is_not_overwritten(rig):
     rig[1].update(task["id"], "validated")
     original = rig[2].base
 
-    def stop_before_write(repo):
+    def stop_before_write(repo, branch=None):
         rig[1].update(task["id"], "stopped")
-        return original(repo)
+        return original(repo, branch)
 
     rig[2].base = stop_before_write
     rig[4].recover()

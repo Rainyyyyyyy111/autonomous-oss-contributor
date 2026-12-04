@@ -33,6 +33,12 @@ class Environments:
             inspected = run_command(
                 ["docker", "image", "inspect", "--format", "{{.Id}}", repo.image], timeout=15,
             )
+            # Some Docker Desktop stores resolve a local tag only under its canonical name.
+            if inspected.code and re.fullmatch(r"[a-z0-9_.-]+:[A-Za-z0-9_.-]+", repo.image) and not repo.image.startswith("sha256:"):
+                inspected = run_command(
+                    ["docker", "image", "inspect", "--format", "{{.Id}}", f"docker.io/library/{repo.image}"],
+                    timeout=15,
+                )
             if inspected.code:
                 raise ContributorError("cannot inspect configured local image: " + inspected.output[-1000:])
             # Docker may prepend client warnings to merged stdout/stderr. Accept only a

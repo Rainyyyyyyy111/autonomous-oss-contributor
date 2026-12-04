@@ -177,7 +177,7 @@ def test_finalization_time_is_available_after_worker_has_stopped(rig, monkeypatc
     monkeypatch.setattr(time, "time", lambda: action["worker_expires"] + 1)
     deadlines = []
 
-    def validate(*args):
+    def validate(*args, expectation_edit=None):
         deadlines.append(args[-1] - time.monotonic())
         return ValidationReport(base_sha="a" * 40, failure="fixture stopped before publishing")
 

@@ -360,3 +360,103 @@ def test_worker_tools_run_deadline_respects_worker_expires(rig, monkeypatch):
     assert len(captured_deadlines) >= 2
     for deadline in captured_deadlines:
         assert deadline - time.monotonic() <= 45
+
+
+def test_worker_bookkeeping_can_wait_for_an_observer(tmp_path):
+    import fcntl
+    from threading import Timer
+
+    from oss_contributor.store import Store
+
+    store = Store(Config(state_dir=tmp_path))
+    try:
+        with (tmp_path / "worker.lock").open("a+") as observer:
+            fcntl.flock(observer, fcntl.LOCK_EX)
+            with pytest.raises(ContributorError, match="another worker"):
+                with store.lock(wait_seconds=0.01):
+                    pytest.fail("observer still owns the lock")
+            release = Timer(0.05, fcntl.flock, args=(observer, fcntl.LOCK_UN))
+            release.start()
+            try:
+                with store.lock(wait_seconds=2):
+                    pass  # Acquisition after the observer releases its lock is the assertion.
+            finally:
+                release.join()
+    finally:
+        store.close()
+
+
+def test_bookkeeping_wait_uses_worker_deadline_not_finalization_time(rig, monkeypatch):
+    _, action = native(rig)
+    worker = toolbox(rig, action)
+    try:
+        job = worker.store.desktop_job(action["ticket"])
+        expiry = job["data"]["worker_expires"]
+        assert expiry < job["expires"]
+        waits = []
+        monkeypatch.setattr(worker.store, "lock", lambda *, wait_seconds: waits.append(wait_seconds))
+        monkeypatch.setattr(time, "time", lambda: expiry - 35)
+        worker._bookkeeping_lock()
+        monkeypatch.setattr(time, "time", lambda: expiry + 1)
+        worker._bookkeeping_lock()
+        assert waits == [35, 0]
+    finally:
+        worker.store.close()
+
+
+def test_native_snapshot_preserves_read_budget_while_waiting_for_accounting(rig, monkeypatch):
+    from contextlib import contextmanager
+
+    _, action = native(rig)
+    with toolbox(rig, action) as worker:
+        now = time.monotonic()
+        monkeypatch.setattr(time, "monotonic", lambda: now)
+        lock = worker._bookkeeping_lock
+
+        @contextmanager
+        def delayed_lock():
+            nonlocal now
+            now += 35
+            with lock():
+                yield
+
+        monkeypatch.setattr(worker, "_bookkeeping_lock", delayed_lock)
+        read = worker.box.snapshot
+
+        def snapshot():
+            assert worker.box.read_deadline > now
+            return read()
+
+        monkeypatch.setattr(worker.box, "snapshot", snapshot)
+        assert "calc.py" in worker.snapshot()
+        assert worker._job()["data"]["tool_activity"]["retries_used"] == 0
+
+
+def test_workspace_waits_for_coordinator_attachment(rig, monkeypatch):
+    desktop = Desktop(rig[4])
+    action = desktop.tick()
+    worker = toolbox(rig, action)
+    sleeps = []
+    def attach_after_start(delay):
+        assert not worker.box
+        sleeps.append(delay)
+        desktop.attach(action["ticket"], "late-attachment")
+    monkeypatch.setattr(time, "sleep", attach_after_start)
+    with worker:
+        assert worker.box is not None
+    assert sleeps == [0.25]
+
+
+def test_read_attempt_timeout_preserves_sandbox_lease(rig):
+    from oss_contributor.errors import Cancelled, CommandTimeout
+    from oss_contributor.sandbox import DockerSandbox
+
+    box = DockerSandbox(rig[0].repositories[0], {}, time.monotonic() + 60)
+    box.read_deadline = time.monotonic() - 1
+    with pytest.raises(CommandTimeout):
+        box.remaining()
+    box.read_deadline = None
+    assert box.remaining() > 0
+    box.deadline = time.monotonic() - 1
+    with pytest.raises(Cancelled):
+        box.remaining()

@@ -9,6 +9,8 @@ from conftest import BASE, FIX, REGRESSION
 from typer.testing import CliRunner
 
 from oss_contributor.cli import app
+from oss_contributor.config import RegressionPlacement
+from oss_contributor.config import TestExpectationEdit as ExpectationEdit
 from oss_contributor.desktop import Desktop, Handoff, install_skill
 from oss_contributor.models import Assessment, Repair, ReviewEvent
 from oss_contributor.process import ContributorError, RateLimited
@@ -37,7 +39,7 @@ def handoff(action, **updates):
     return Handoff(**values)
 
 
-def complete(desktop, action, tmp_path, **updates):
+def complete(desktop, action, tmp_path, *, finish_options=None, **updates):
     thread_id = (
         desktop.store.desktop_job(action["ticket"])["data"].get("thread_id")
         or "native-" + action["ticket"]
@@ -49,7 +51,7 @@ def complete(desktop, action, tmp_path, **updates):
     desktop.confirm_stopped(action["ticket"], thread_id)
     path = Path(action["handoff_path"])
     path.write_text(handoff(action, **updates).model_dump_json())
-    return desktop.finish(action["ticket"], path), path
+    return desktop.finish(action["ticket"], path, **(finish_options or {})), path
 
 
 def monitored_read(desktop, action):
@@ -64,6 +66,9 @@ def test_automatic_discovery_dispatch_resume_and_verified_publication(rig, tmp_p
     desktop = Desktop(rig[4])
     action = desktop.tick()
     assert action["action"] == "dispatch"
+    assert "sandbox_exec returns a dictionary with code and output keys" in action["prompt"]
+    assert "snapshot() returns the whole workspace" in action["prompt"]
+    assert "only the verified changed files in Handoff.changes" in action["prompt"]
     assert rig[1].usage()["attempts"] == 1
     assert not rig[3].calls  # No CLI/App Server invocation anywhere in this path.
     assert desktop.tick()["ticket"] == action["ticket"]
@@ -93,6 +98,173 @@ def test_automatic_discovery_dispatch_resume_and_verified_publication(rig, tmp_p
     assert len(rig[1].notifications()) == 1
     rig[1].acknowledge([result["notifications"][0]["id"]])
     assert not desktop.tick()["notifications"]
+
+
+@pytest.mark.parametrize("revoke", [False, True])
+def test_native_expectation_edit_remains_bound_through_publication(rig, tmp_path, revoke):
+    config, store, github, _, engine = rig
+    path = "tests/test_existing.py"
+    edit = ExpectationEdit(
+        repository="owner/demo", number=1, path=path, class_name="Previously",
+        method="test_previous", replacement="test_current",
+    )
+    config.test_expectation_edit = edit
+    assert config.expectation_edit_for("owner/other", 1) is None
+    assert config.expectation_edit_for("owner/demo", 2) is None
+    original = (
+        "import unittest\nfrom calc import add\n\n"
+        "class Previously(unittest.TestCase):\n"
+        "    def test_previous(self):\n"
+        "        self.assertEqual(add(2, 3), -1)\n"
+    )
+    github.files[path] = original
+    desktop = Desktop(engine)
+    action = desktop.tick()
+    assert "Previously.test_previous" in action["prompt"]
+    assert "test_current" in action["prompt"]
+    if revoke:
+        config.test_expectation_edit = None
+    new_base = "c" * 40
+    github.sha = new_base
+    github.issue_value.default_sha = new_base
+    changes = {
+        **handoff(action).changes,
+        path: original.replace("test_previous", "test_current").replace(", -1)", ", 5)"),
+    }
+    complete(desktop, action, tmp_path, changes=changes)
+    task = store.get(action["task_id"])
+    if revoke:
+        assert not github.published
+        assert "existing test authorization changed" in task["data"]["reason"]
+    else:
+        assert task["status"] == "open"
+        assert task["data"]["base_sha"] == new_base
+        assert [cmd["code"] for cmd in task["data"]["report"]["commands"]] == [0, 1, 0, 0]
+        assert github.published[0]["changes"] == changes
+
+
+def test_targeted_revision_can_move_regression_to_one_authorized_class(rig, tmp_path):
+    config, store, github, _, engine = rig
+    path = "tests/test_existing.py"
+    standalone = "tests/test_oss_regression_1.py"
+    original = (
+        "import unittest\nfrom calc import add\n\n"
+        "class Existing(unittest.TestCase):\n"
+        "    def test_previous(self):\n"
+        "        # Former behavior\n"
+        "        self.assertEqual(add(2, 3), -1)\n"
+        "\n    def test_other(self):\n"
+        "        self.assertEqual(add(0, 0), 0)\n"
+    )
+    github.files[path] = original
+    config.test_expectation_edit = ExpectationEdit(
+        repository="owner/demo", number=1, path=path, class_name="Existing", method="test_previous",
+    )
+    desktop = Desktop(engine)
+    action = desktop.tick()
+    fixed_test = original.replace(", -1)", ", 5)")
+    complete(desktop, action, tmp_path, changes={"calc.py": FIX, path: fixed_test, standalone: REGRESSION})
+    task_id = action["task_id"]
+    config.regression_placement = RegressionPlacement(
+        repository="owner/demo", number=1, pull_request=8, methods=["test_add_positive"],
+    )
+    github.state.events = [ReviewEvent(id="review:move", body="Move the regression next to the existing test.")]
+    revision = desktop.tick(monitor_only=True, task_id=task_id)
+    assert revision["action"] == "dispatch"
+    assert "test_add_positive" in revision["prompt"]
+    embedded = fixed_test.replace(
+        "\n    def test_other(self):",
+        "\n    def test_add_positive(self):\n        self.assertEqual(add(2, 3), 5)\n\n    def test_other(self):",
+    )
+    from conftest import FixtureSandbox
+
+    desktop.attach(revision["ticket"], "revision-native-thread")
+    with WorkerTools(revision["job_path"], github=github, sandbox_factory=FixtureSandbox) as worker:
+        worker.tool("repo_restore_prior", {})
+        worker.tool("regression_embed", {"content": embedded, "original": True})
+        assert standalone not in worker.snapshot()
+        assert "add(2, 3), -1" in worker.snapshot()[path]
+        worker.tool("regression_embed", {"content": embedded, "original": False})
+    reviewed = tmp_path / "reviewed-test.py"
+    reviewed.write_text(embedded.replace("        # Former behavior\n", ""))
+    complete(desktop, revision, tmp_path, changes={"calc.py": FIX, path: embedded},
+             finish_options={"retry_test_text": reviewed})
+    task = store.get(task_id)
+    assert task["status"] == "open"
+    assert task["data"]["revisions"] == 1
+    assert task["data"]["changes"] == {"calc.py": FIX, path: reviewed.read_text()}
+    assert [cmd["code"] for cmd in task["data"]["report"]["commands"]] == [0, 1, 0, 0]
+    assert desktop.scope()["mode"] == "autopilot"
+
+
+@pytest.mark.parametrize("case", ["success", "head", "feedback", "existing", "regression", "source"])
+def test_targeted_recovery_preserves_existing_tests_and_prior_fix(rig, tmp_path, case):
+    config, store, github, _, engine = rig
+    path = "tests/test_existing.py"
+    original = (
+        "from calc import add\n\n"
+        "class TestExisting:\n"
+        "    def test_anchor(self):\n"
+        "        assert add(0, 0) == 0\n"
+    )
+    github.files[path] = original
+    desktop = Desktop(engine)
+    action = desktop.tick()
+    complete(desktop, action, tmp_path)
+    task_id = action["task_id"]
+    github.state.events = [ReviewEvent(id="review:move", body="Move the regression into the existing class.")]
+    blocked = desktop.tick(monitor_only=True, task_id=task_id)
+    complete(desktop, blocked, tmp_path, outcome="needs_attention", changes={}, repair=None,
+             reason="existing test file not authorized")
+
+    anchor = ExpectationEdit(repository="owner/demo", number=1, path=path,
+                             class_name="TestExisting", method="test_anchor")
+    config.regression_placement = RegressionPlacement(
+        repository="owner/demo", number=1, pull_request=8, methods=["test_add_positive"],
+        unchanged_anchor=anchor,
+    )
+    assert config.expectation_edit_for("owner/demo", 1) is None
+    assert config.expectation_edit_for("owner/demo", 1, 7) is None
+    assert desktop.tick(monitor_only=True, task_id=task_id)["action"] == "wait"
+    kwargs = dict(monitor_only=True, task_id=task_id, resume_placement_ticket=blocked["ticket"])
+    if case == "head":
+        github.state.head_sha = "7" * 40
+        result = desktop.tick(**kwargs)
+        assert result["action"] == "wait"
+        assert any("readiness changed" in n.get("reason", "") for n in result["notifications"])
+        return
+    if case == "feedback":
+        github.state.events.append(ReviewEvent(id="review:new", body="Also update the docs."))
+        result = desktop.tick(**kwargs)
+        assert result["action"] == "wait"
+        assert any("feedback changed" in n.get("reason", "") for n in result["notifications"])
+        return
+
+    revision = desktop.tick(**kwargs)
+    assert revision["action"] == "dispatch"
+    assert "Preserve the existing test file byte-for-byte" in revision["prompt"]
+    assert "authorizes updating only the literal expected values" not in revision["prompt"]
+    migrated = original + "\n    def test_add_positive(self):\n        assert add(2, 3) == 5\n"
+    if case == "existing":
+        migrated = migrated.replace("add(0, 0) == 0", "add(0, 0) != 1")
+    if case == "regression":
+        migrated = migrated.replace("add(2, 3)", "add(1, 4)")
+    source = FIX + "\n# extra source change\n" if case == "source" else FIX
+    result, _ = complete(desktop, revision, tmp_path, changes={"calc.py": source, path: migrated})
+    task = store.get(task_id)
+    assert task["data"]["desktop_revision_attempts"] == 2
+    if case == "success":
+        assert result["reason"] == "open"
+        assert task["data"]["changes"] == {"calc.py": FIX, path: migrated}
+        assert [cmd["code"] for cmd in task["data"]["report"]["commands"]] == [0, 1, 0, 0]
+        assert any(notice["kind"] == "pr_updated" for notice in result["notifications"])
+    else:
+        assert task["status"] == "needs_attention"
+        assert not any(notice["kind"] == "pr_updated" for notice in result["notifications"])
+    repeated = desktop.tick(**kwargs)
+    assert repeated["action"] == "wait"
+    assert any("not eligible" in n.get("reason", "") for n in repeated["notifications"])
+    assert len(store.desktop_jobs(active_only=False)) == 3
 
 
 def test_empty_allowlist_pause_and_monitor_only_do_not_select_issues(rig):
@@ -213,6 +385,38 @@ def test_quota_handoff_pauses_and_settlement_is_idempotent(rig, tmp_path):
     assert rig[1].usage() == usage
     assert rig[1].meta("paused")
     assert not rig[2].published
+
+
+def test_identical_failed_validation_can_be_rechecked_without_another_worker(rig, tmp_path, monkeypatch):
+    from conftest import FixtureSandbox
+
+    desktop = Desktop(rig[4])
+    action = desktop.tick()
+    command = FixtureSandbox.command
+    fail_check = True
+
+    def environment_check(box, argv):
+        result = command(box, argv)
+        if fail_check and argv in box.repo.tests:
+            result.code = 1
+        # Both the original and repaired upstream checks create this local cache.
+        cache = box.root / ".grimp_cache"
+        cache.mkdir(exist_ok=True)
+        (cache / ".gitignore").write_text("*\n")
+        return result
+
+    monkeypatch.setattr(FixtureSandbox, "command", environment_check)
+    _, path = complete(desktop, action, tmp_path)
+    assert rig[1].get(action["task_id"])["status"] == "failed"
+    original = path.read_bytes()
+    path.write_bytes(original + b" ")
+    with pytest.raises(ContributorError, match="cannot revalidate"):
+        desktop.finish(action["ticket"], path, revalidate=True)
+    path.write_bytes(original)
+    fail_check = False
+    result = desktop.finish(action["ticket"], path, revalidate=True)
+    assert result["reason"] == "open" and len(rig[2].published) == 1
+    assert rig[1].usage()["attempts"] == 1
 
 
 def test_verified_publication_interruption_recovers_once_and_notifies(rig, tmp_path):
@@ -480,3 +684,102 @@ def test_rate_limit_during_verified_publication_reconciles_instead_of_escalating
     desktop.tick()
     assert rig[1].get(action["task_id"])["status"] == "open"
     assert len(rig[2].published) == 1
+
+
+def test_autopilot_observes_only_currently_allowlisted_repositories(rig, monkeypatch):
+    _, store, github, _, engine = rig
+    engine.config.notifications.enabled = False
+    desktop = Desktop(engine)
+    for repo in ("prior/project", "owner/demo"):
+        store.create_task(github.issue_value.model_copy(update={"repo": repo}))
+        task = next(t for t in store.tasks() if t["repo"] == repo)
+        store.update(task["id"], "open", pr={"number": 123})
+    observed = []
+    monkeypatch.setattr(desktop, "_observation", lambda t: observed.append(t["repo"]) or [])
+    assert desktop.tick(monitor_only=True)["reason"] == "existing PRs observed; discovery disabled for this run"
+    assert observed == ["owner/demo"]
+
+
+def test_targeted_repair_with_unlimited_capacity(rig):
+    config, store, _, _, engine = rig
+    config.limits.unlimited_capacity = True
+    assert store.reserve("model_seconds", config.limits.model_seconds_per_day + 1)
+    assert store.reserve("attempts", config.limits.attempts_per_day + 1)
+    with pytest.raises(ContributorError, match="allowlist"):
+        engine.discover("outside/project")
+    engine.discover("owner/demo")
+    queued = store.tasks(("queued",))[0]
+    desktop = Desktop(engine)
+    assert desktop.tick(task_id=queued["id"] + 1)["action"] == "wait"
+    assert desktop.status()["budget_remaining"]["attempts"] is None
+    assert desktop.tick(task_id=queued["id"])["task_id"] == queued["id"]
+    assert store.reserve("publications")
+    assert not store.reserve("publications")
+
+
+def test_per_repository_limit_still_counts_attention_with_a_pr(rig):
+    config, store, github, _, engine = rig
+    config.limits.unlimited_capacity = True
+    desktop = Desktop(engine)
+    first = store.create_task(github.issue_value.model_copy(update={"number": 2}))
+    second = store.create_task(github.issue_value.model_copy(update={"number": 3}))
+    queued = store.create_task(github.issue_value)
+    store.update(first, "needs_attention", pr={"number": 20})
+    assert desktop.dispatch(store.get(queued)) is None
+
+    config.limits.open_prs_per_repo = 2
+    store.update(second, "open", pr={"number": 21})
+    assert desktop.dispatch(store.get(queued)) is None
+    store.update(second, "merged")
+    assert desktop.dispatch(store.get(queued))["task"] == queued
+
+
+@pytest.mark.parametrize("alter_fixture", [False, True])
+def test_retry_settled_daily_repair_with_pinned_fixture(rig, tmp_path, alter_fixture):
+    from conftest import FixtureSandbox
+
+    _, store, github, _, engine = rig
+    desktop = Desktop(engine)
+    first = desktop.tick()
+    desktop.attach(first["ticket"], "failed-worker")
+    path = "tests/test_oss_regression_1.py"
+    with WorkerTools(first["job_path"], github=github, sandbox_factory=FixtureSandbox) as worker:
+        worker.tool("regression_write", {"content": "def test_bad_fixture():\n    assert False\n"})
+        assert worker.tool("sandbox_exec", {"argv": ["python", "-m", "pytest", "-q", path]})["code"] == 1
+    reason = "fixture failed before exercising the bug"
+    diagnosis = Repair(summary="No source patch", root_cause=reason, evidence=["original command failed"])
+    complete(desktop, first, tmp_path, outcome="needs_attention", repair=diagnosis, changes={}, reason=reason)
+    corrected = tmp_path / "corrected.py"
+    corrected.write_text(REGRESSION)
+    github.sha = github.issue_value.default_sha = "c" * 40
+
+    retry = desktop.retry_regression(first["ticket"], corrected)
+    assert retry["action"] == "dispatch"
+    assert retry["ticket"] != first["ticket"]
+    assert retry["task_id"] == first["task_id"]
+    job = store.desktop_job(retry["ticket"])
+    assert job["data"]["base_sha"] == github.sha
+    assert job["data"]["corrected_regression"] == REGRESSION
+    assert "javascript_regression_path" not in job["data"]
+    assert store.usage()["attempts"] == 2
+    assert store.desktop_job(first["ticket"])["state"] == "failed"
+    revised = REGRESSION + "\n# modified\n" if alter_fixture else REGRESSION
+    result, _ = complete(desktop, retry, tmp_path, changes={"calc.py": FIX, path: revised})
+    assert len(github.published) == int(not alter_fixture)
+    if alter_fixture:
+        assert result["reason"] == "handoff changed the operator-corrected regression"
+    else:
+        assert store.usage()["publications"] == 1
+    with pytest.raises(ContributorError, match="not eligible"):
+        desktop.retry_regression(retry["ticket"], corrected)
+
+
+def test_pending_new_chat_can_attach_before_a_slow_notification_poll(rig, monkeypatch):
+    from oss_contributor.notifications import NotificationWatcher
+
+    desktop = Desktop(rig[4])
+    action = desktop.tick()
+    monkeypatch.setattr(NotificationWatcher, "poll", lambda _: pytest.fail("poll before attach"))
+    pending = desktop.tick(monitor_only=True)
+    assert pending["action"] == "dispatch"
+    assert pending["ticket"] == action["ticket"]

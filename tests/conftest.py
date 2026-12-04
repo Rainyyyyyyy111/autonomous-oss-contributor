@@ -122,13 +122,14 @@ class FakeGitHub:
             repo="owner/demo",
             number=1,
             title="Addition returns wrong result",
+            default_branch="main", default_sha=self.sha,
             body="Calling add(2, 3) returns -1, but it should return 5. Reproducible on main.",
         )
         self.published = []
         self.description_updates = []
         self.remote = None
         self.state = PRState(
-            number=8, url="https://github.com/owner/demo/pull/8", state="open", head_sha="b" * 40
+            number=8, url="https://github.com/owner/demo/pull/8", state="open", head_sha="b" * 40, base_branch="main"
         )
 
     def discover(self, options):
@@ -143,8 +144,11 @@ class FakeGitHub:
     def issue(self, repo, number):
         return self.issue_value.model_copy(deep=True)
 
-    def base(self, repo):
-        return "main", self.sha
+    def base(self, repo, branch=None):
+        return branch or "main", self.sha
+
+    def contribution_files(self, repo, ref):
+        return "", ""
 
     def snapshot(self, repo, sha):
         return dict(self.files)
@@ -154,8 +158,9 @@ class FakeGitHub:
 
     def publish(self, repo, base_branch, sha, changes, branch, title, body, previous_head=None):
         if self.remote is None:
-            self.published.append({"changes": changes, "body": body, "branch": branch, "sha": sha})
-            self.remote = {"number": 8, "html_url": self.state.url, "state": "open"}
+            self.published.append({"changes": changes, "body": body, "branch": branch, "base_branch": base_branch, "sha": sha})
+            self.state.base_branch = base_branch
+            self.remote = {"base": {"ref": base_branch}, "number": 8, "html_url": self.state.url, "state": "open"}
         self.state.body = body
         return {"number": 8, "url": self.state.url, "head_sha": self.state.head_sha}
 

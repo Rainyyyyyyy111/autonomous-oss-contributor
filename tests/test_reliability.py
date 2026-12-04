@@ -17,6 +17,31 @@ from oss_contributor.process import ContributorError
 from oss_contributor.store import Store
 
 
+@pytest.mark.parametrize(
+    ("statuses", "indexes"),
+    [(None, [0, 1, 2]), ((), [0, 1, 2]), (("merged", "open"), [0, 2]), (("absent",), [])],
+)
+def test_task_listing_matches_individual_reads_in_one_query(rig, statuses, indexes):
+    store = rig[1]
+    records = []
+    for number, status in ((8, "open"), (3, "queued"), (1, "merged")):
+        task_id = store.create_task(Issue(repo="owner/demo", number=number, title="Example"))
+        store.update(task_id, status, evidence={"checks": [number]})
+        record = store.get(task_id)
+        assert record["data"]["evidence"] == {"checks": [number]}
+        records.append(record)
+
+    statements = []
+    store.db.set_trace_callback(statements.append)
+    try:
+        result = store.tasks(statuses)
+    finally:
+        store.db.set_trace_callback(None)
+    assert result == [records[index] for index in indexes]
+    assert len(statements) == 1
+    assert statements[0].lstrip().upper().startswith("SELECT")
+
+
 def test_monitor_scope_blocks_discovery_and_unrelated_publication_recovery(rig, tmp_path):
     desktop = Desktop(rig[4])
     first = desktop.tick()

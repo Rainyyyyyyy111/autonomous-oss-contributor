@@ -178,6 +178,27 @@ def test_fallback_sweep_catches_changes_even_without_any_notification(rig):
     assert watcher.poll()["decisions"][0]["decision"] == "closed"
 
 
+def test_active_repair_defers_pr_reads_but_keeps_inbox_and_sweep(rig, monkeypatch):
+    task, _, calls, watcher = setup(rig)
+    store = rig[1]
+    store.set_meta("github_notifications_last_sweep", "0")
+    rig[2].state.state = "merged"
+
+    with monkeypatch.context() as context:
+        context.setattr(store, "desktop_jobs", lambda: [{"state": "attached"}])
+        assert watcher.poll() == {"state": "polled", "decisions": []}
+
+    assert len(calls) == 1
+    assert store.db.execute("SELECT decision FROM github_inbox").fetchone()[0] == "pending"
+    assert store.meta("github_notifications_last_sweep") == "0"
+    assert store.get(task["id"])["status"] == "open"
+
+    assert watcher.poll()["decisions"] == [{"task": task["id"], "decision": "merged"}]
+    assert len(calls) == 1
+    assert store.db.execute("SELECT decision FROM github_inbox").fetchone()[0] == "merged"
+    assert store.meta("github_notifications_last_sweep") != "0"
+
+
 @pytest.mark.parametrize("state", ["paused", "backoff", "disabled"])
 def test_pause_disabled_and_backoff_prevent_all_network(rig, state):
     task, row, calls, watcher = setup(rig)

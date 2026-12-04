@@ -26,6 +26,9 @@ A default empty allowlist authorizes no publication. The initial policy/configur
 
 | Interface | Responsibility |
 | --- | --- |
+| `desktop extra-request ID --prs N` | Register a separately requested batch of N new PRs. Repeat the same ID and count to resume, or omit `--prs` to read the confirmed, reserved and available counts. The batch spans local dates. |
+| `desktop tick --extra-request ID --task-id TASK` | Start a screened extra repair with the same config and allowlist. Use the same request ID to resume or reconcile. The shared native slot and per-repository in-flight limit still apply. |
+| `desktop retry-regression TICKET FILE` | Dispatch one new daily attempt for a settled first repair whose regression command failed. Pin the exact operator-corrected Python fixture and use normal native handoff and publication gates. |
 | `desktop tick` | Reconcile verified publications, observe current-head PR evidence, automatically select an eligible issue or revision, reserve budgets and persist one dispatch |
 | `desktop attach TICKET THREAD_ID` | Bind the returned native chat to that dispatch; refuse another chat binding |
 | `desktop checkpoint TICKET CURSOR` | Persist compact wait progress so a restart resumes the same chat |
@@ -72,6 +75,16 @@ Workflow v0.6 adds scoped memory expiry/supersession and explicit operator inval
 
 Workflow v0.4 pins a `retry_policy` on new dispatches. WorkerTools retries only explicitly safe reads for trusted transient errors, with shared persisted allowance; retry attempts also consume tool guard limits. Defaults are three total attempts, five seconds per attempt within fifteen seconds, six extra attempts per ticket, and exponential full jitter capped at two seconds. The earlier task/model deadline always wins. Legacy tool-monitored jobs without this policy get no new automatic retries. Parameter mistakes can be corrected; fatal classification or retry exhaustion follows confirmed cancellation. Do not wrap WorkerTools in another retry loop or replay commands, installations, tests, edits or model sessions. GitHub mutations use no wire retries; verified uncertain effects retain bounded remote reconciliation, while known permanent errors retain artifacts and require attention. See [classification and exact scope](workflows/v0.4/README.md).
 
+Workflow v0.20 gives pinned GitHub source archive downloads up to 120 seconds per attempt within a 240-second window by default, with the same retry counts and shared allowance. The configured dependency install commands share up to 600 seconds in each container. Both stages end at the earlier task deadline. Repair and test commands retain their separate 120-second command cap. [Transfer time limits](workflows/v0.20/README.md)
+
+Within the same extra PR request, `desktop tick --extra-request ID --task-id TASK --retry-ticket TICKET` can recover one settled archive startup failure when the tool ledger confirms the workspace never opened. The new repair uses a fresh chat and the same admitted upstream SHA.
+
+`limits.open_prs_per_repo` applies to daily and extra first repairs as a shared repository limit. It defaults to one and is enforced separately from the single native worker and the global daily capacity.
+
+`desktop retry-regression` accepts one daily first-repair ticket with confirmed chat termination, a recorded command failure, and an intact handoff without source changes. It keeps the admitted branch, refreshes its head, and charges a fresh daily attempt. The corrected fixture must demonstrate the intended failure at the current pinned head and stays identical through independent verification.
+
+The notification listener keeps writing feed events to its inbox during a native repair. Detailed PR observation and periodic sweeps resume after the repair slot is free. The coordinator still checks the PR directly during an active revision.
+
 New Workflow v0.3 dispatches include a pinned `tool_policy`. Workers use the monitored Python toolbox for repository work:
 
 ```python
@@ -81,10 +94,13 @@ with WorkerTools(assigned_job_path) as worker:
     worker.install()  # configured dependency commands, inside Docker
     source = worker.tool("repo_read", {"path": "package/module.py"})
     # Other operations: repo_list, repo_search, repo_apply, sandbox_exec.
-    # regression_write {"content": ...} writes only the assigned immutable test.
+    # regression_write {"content": ...} writes the ticket's default regression.
+    # For JavaScript, pass the ticket's javascript_regression_path as "path".
     # repo_restore_prior {} restores the pinned patch for a revision.
     candidate = worker.snapshot()
 ```
+
+New JavaScript repairs use one reserved `.test.cjs` regression with `node:test` and `node:assert`. Existing PR revisions reuse their original regression path. JavaScript source can be edited with `repo_apply`. Existing test files and JavaScript build/test configuration are protected. The default runner includes Node.js 22 and runs the regression and configured checks offline. [Node.js test runner](https://nodejs.org/download/release/latest-jod/docs/api/test.html)
 
 The controller counts workspace opens, installations, snapshots and attempted tools, including errors; internal Docker plumbing, waits and independent validation are excluded. Defaults are 120 steps, four identical requests per workspace digest, and 20 consecutive calls without novel successful nonempty results or a previously unseen workspace digest. Reaching the repeat/step limit prevents the next operation; reaching the no-progress limit stops after observing that operation. Hashes, counters, an in-flight marker and a sticky stop reason persist across toolbox contexts/restarts. Do not treat new stdout or file bytes as proof of a useful repair.
 

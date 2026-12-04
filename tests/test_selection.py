@@ -6,10 +6,12 @@ from urllib.parse import parse_qs, urlparse
 import pytest
 from test_engine import run_issue
 
+from oss_contributor.config import AssignedIssue
 from oss_contributor.desktop import Desktop
 from oss_contributor.github import GitHub
 from oss_contributor.models import Issue
 from oss_contributor.process import ContributorError
+from oss_contributor.safety import CLAIM_CONFLICT
 from oss_contributor.selection import Selector
 
 
@@ -54,6 +56,17 @@ def test_uncertain_or_claimed_issue_is_deferred_before_dispatch(rig, evidence):
     assert not rig[1].desktop_jobs() and rig[1].usage()["model_seconds"] == 0
 
 
+def test_assignment_exception_is_exact_and_requires_current_search_identity(rig):
+    rig[0].assigned_issue = AssignedIssue(repository="owner/demo", number=1, login="Operator")
+    selector = Selector(rig[1])
+    assert selector.evaluate(enqueue(rig, 1, assignees=1, assignee_logins=["operator"]))["ready"]
+    assert not selector.evaluate(enqueue(rig, 2, assignees=1, assignee_logins=["Operator"]))["ready"]
+    task = rig[1].get(1)
+    for evidence in ({"assignees": 0}, {"assignees": 1}, {"assignees": 1, "assignee_logins": ["else"]}):
+        task["data"]["discovery"] = evidence
+        assert not selector.evaluate(task)["ready"]
+
+
 def test_refresh_updates_search_evidence_without_reviving_terminal_task(rig):
     task = enqueue(rig, 1, assignees=1)
     rig[4].discover()
@@ -63,6 +76,22 @@ def test_refresh_updates_search_evidence_without_reviving_terminal_task(rig):
     before = rig[1].get(task["id"])
     rig[4].discover()
     assert rig[1].get(task["id"]) == before
+
+
+@pytest.mark.parametrize("current_assignment", [None, "operator"])
+def test_targeted_discovery_rechecks_only_matching_skipped_assignment(rig, current_assignment):
+    config, store, github, _, engine = rig
+    config.assigned_issue = AssignedIssue(repository="owner/demo", number=1, login="Operator")
+    task = enqueue(rig, 1, assignees=1, assignee_logins=["operator"])
+    store.update(task["id"], "skipped", reason=CLAIM_CONFLICT)
+    github.issue_value.assigned_to_viewer = current_assignment
+    github.issue_value.comments = [{"authorAssociation": "OWNER", "body": "Thanks @Operator, assigned to you."}]
+
+    engine.discover()
+    assert store.get(task["id"])["status"] == "skipped"
+    engine.discover("owner/demo")
+    assert store.get(task["id"])["status"] == ("queued" if current_assignment else "skipped")
+    assert store.usage()["attempts"] == 0
 
 
 def test_native_auto_selection_uses_ranking_and_still_refreshes_conflicts(rig):
