@@ -1,5 +1,21 @@
 # Validation and release scope
 
+## Workflow v0.28 integrated snapshot — 2026-12-04
+
+The source under test was [adb3566](https://github.com/Rainyyyyyyy111/autonomous-oss-contributor/commit/adb356690fb0950595c1274be25a5507dc7f396a), based on `9dc7538`. Local checks used a fresh Git archive, CPython 3.12.2 on macOS and locked development dependencies. Docker used a separate image tag built from this snapshot.
+
+| Check | Result |
+| --- | --- |
+| Default suite | `pytest -q` passed 577 tests and skipped 11 opt-in integrations. The ten Docker tests ran separately. |
+| Static validation | Ruff passed. Mypy checked 32 source files. The dependency lock, UI JavaScript and launcher shell syntax checks passed. |
+| Distribution | Built the sdist, built the wheel from the sdist and installed it in a new environment. CLI initialization reproduced the public TOML byte for byte and parsed to the model defaults. |
+| Task reads | SQLite tracing on 100 synthetic tasks recorded one SELECT for all 100, one for 50 matches, and one for zero matches. |
+| Docker integration | All 10 tests passed with Docker explicitly enabled, including independent verification and the installation proxy. |
+| Frozen controller evaluation | 14 of 14 decisions matched the fixed fixtures, with four expected acceptances and ten expected rejections. |
+| Recovery rehearsal | The real controller passed all 10 synthetic scenarios and all 78 assertions in Docker. GitHub was an in-memory adapter and native chats used scripted handoffs. |
+
+One-time configuration now has targeted coverage for simultaneous creation, failed writes, user-selected budgets and invalid time zones. The live-model integration was disabled throughout. Upstream acceptance and unattended native-chat uptime require separate evidence. See [configuration and packaging](workflows/changes/2026-12-04-003-configuration.md) and [task-list verification](workflows/changes/2026-12-04-004-task-reads.md).
+
 ## Automation acceptance and showcase — 2026-11-02
 
 Current-source checks: **428 passed, 9 skipped** in the default suite; the 8 skipped Docker tests were separately run and all passed (the optional live-model test remains skipped). Ruff, mypy (29 source files), wheel/sdist build and fresh-wheel smoke passed. The new Docker-backed `rehearse` command passed **10/10 synthetic scenarios and 78/78 checks**; the frozen controller evaluation matched **14/14** decisions on the same current implementation. CI now includes both commands in its Docker job; remote CI has not been run for this uncommitted batch.
