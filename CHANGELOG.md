@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Run checkout and uv setup on Node.js 24 across all CI jobs. See [CHG-20261204-005](docs/workflows/changes/2026-12-04-005-actions-runtime.md).
+
 - Publish the complete v0.28 source snapshot with one public configuration template, atomic first-time setup and installed-wheel checks. See [CHG-20261204-003](docs/workflows/changes/2026-12-04-003-configuration.md).
 - Preserve the single SQLite query for ordered task lists across the scheduler and status views. Share row decoding and test the query count with and without filters. See [CHG-20261204-004](docs/workflows/changes/2026-12-04-004-task-reads.md).
 

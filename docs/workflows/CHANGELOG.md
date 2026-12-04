@@ -4,6 +4,7 @@
 
 | ID | 日期（新加坡） | 流程版本 | 类型 | 变化 | 详细记录 |
 | --- | --- | --- | --- | --- | --- |
+| CHG-20261204-005 | 2026-12-04 | 沿用 v0.28 | ci | CI 的 checkout 和 setup-uv 使用 Node.js 24 | [Actions 运行时](changes/2026-12-04-005-actions-runtime.md) |
 | CHG-20261204-004 | 2026-12-04 | 沿用 v0.28 | performance / test | 一次 SQLite 查询读取有序任务列表 | [任务列表读取](changes/2026-12-04-004-task-reads.md) |
 | CHG-20261204-003 | 2026-12-04 | 沿用 v0.28 | fix / packaging / test | 统一公开配置与安装包，修复并发创建及无效时区 | [配置与快照核验](changes/2026-12-04-003-configuration.md) |
 | CHG-20261204-002 | 2026-12-04 | v0.27 → v0.28 | policy / recovery / test | 单仓在途上限可配置，支持一次带修正回归的定向重试 | [单仓额度与回归重试](changes/2026-12-04-002-repository-limit-and-regression-retry.md) |
