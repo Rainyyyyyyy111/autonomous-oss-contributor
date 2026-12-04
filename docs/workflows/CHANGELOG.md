@@ -4,6 +4,7 @@
 
 | ID | 日期（新加坡） | 流程版本 | 类型 | 变化 | 详细记录 |
 | --- | --- | --- | --- | --- | --- |
+| CHG-20261204-001 | 2026-12-04 | 沿用 v0.6 | docs / git | `v0.3.1-opt.1` 特殊附注标签、实际目标与 origin 推送范围；包仍为 Alpha | [优化版本标记](changes/2026-12-04-001-version-marker.md) |
 | CHG-20261120-001 | 2026-11-20 | 沿用 v0.6 | fix / refactor | 修复发布限流误升级、worker 重试截止、404 误判与进程组竞态；消除 SQLite N+1 与权限 TOCTOU 窗口 | [可靠性与性能优化](changes/2026-11-20-001-reliability-perf-hardening.md) |
 | CHG-20261102-002 | 2026-11-02 | 沿用 v0.6 | docs / git | v0.3 附注标签、实际目标及 origin 推送范围；包仍为 Alpha | [版本标记](changes/2026-11-02-002-version-marker.md) |
 | CHG-20261102-001 | 2026-11-02 | 沿用 v0.6 | docs / test / local-git | 依赖完整的本地分批提交、实际哈希、独立快照与历史测试归属核对 | [本地提交核对](changes/2026-11-02-001-local-commits.md) |
