@@ -170,3 +170,47 @@ def test_readme_restrictions_survive_project_config(candidate):
     gh.files["pytest.ini"] = "[pytest]"
     engine.discover()
     assert not cfg.active_repositories()
+
+
+def test_readme_cli_option_is_not_a_contribution_rule(candidate):
+    cfg, _, gh, engine, _ = candidate
+    gh.files["README.md"] = "--no-resize-buffer     Do not automatically adjust the buffer"
+    engine.discover()
+    assert cfg.active_repositories()
+
+
+def test_cmake_project_enables_declared_test_and_installed_gtest(candidate):
+    from oss_contributor.admission import documented_suite
+
+    _, _, gh, _, _ = candidate
+    gh.issue_value.policy = ""
+    suite = documented_suite(gh.issue_value, {"CMakeLists.txt": 'option(BUILD_TESTS "tests" OFF)\n'
+                            'option(USE_SYSTEM_GTEST "gtest" OFF)\nenable_testing()'})
+    assert suite and suite[0].tests[0][-2:] == ["-DBUILD_TESTS=ON", "-DUSE_SYSTEM_GTEST=ON"]
+
+
+@pytest.mark.docker
+@pytest.mark.skipif(os.environ.get("OSS_TEST_DEPENDENCIES") != "1", reason="opt-in registry-backed image build")
+@pytest.mark.parametrize("language", ["cmake", "python"])
+def test_declared_dependencies_reach_a_passing_offline_baseline(candidate, language):
+    from oss_contributor.engine import Engine
+
+    cfg, store, gh, _, _ = candidate
+    gh.issue_value.policy = "General contributing guide."
+    if language == "cmake":
+        gh.files = {"CMakeLists.txt": """
+cmake_minimum_required(VERSION 3.16)
+project(example C)
+find_package(PkgConfig REQUIRED)
+pkg_check_modules(LEPT REQUIRED IMPORTED_TARGET lept)
+enable_testing()
+add_executable(version_probe main.c)
+target_link_libraries(version_probe PRIVATE PkgConfig::LEPT)
+add_test(NAME linked_library COMMAND version_probe)
+""", "main.c": "#include <leptonica/allheaders.h>\nint main(void){return getLeptonicaVersion()==0;}\n"}
+    else:
+        gh.files = {"pytest.ini": "[pytest]", "requirements-test.txt": "colorama==0.4.6",
+                    "tests/test_color.py": "import colorama\ndef test_color(): assert colorama.Fore.GREEN\n"}
+    Engine(cfg, store, github=gh).discover()
+    assert cfg.repository(gh.issue_value.repo) and len(store.tasks()) == 1
+    assert not gh.published

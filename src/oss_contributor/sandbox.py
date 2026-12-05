@@ -12,7 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from .config import Repository
+from .config import AdmittedRepository, Repository
+from .dependencies import BASE, dependency_image
 from .errors import (
     Cancelled,
     CommandTimeout,
@@ -111,6 +112,9 @@ class DockerSandbox:
 
     def __enter__(self):
         try:
+            image = self.repo.image
+            if isinstance(self.repo, AdmittedRepository) and image == BASE:
+                image = dependency_image(self.repo.tests, self.files, self.deadline)
             self.docker("volume", "create", "--label", "oss-contributor=true", self.volume)
             self.docker(
                 "volume", "create", "--label", "oss-contributor=true", self.volume + "-venv"
@@ -144,7 +148,7 @@ class DockerSandbox:
                 "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
                 "--workdir",
                 "/work",
-                self.repo.image,
+                image,
                 "sleep",
                 str(max(1, int(self.remaining()))),
             )

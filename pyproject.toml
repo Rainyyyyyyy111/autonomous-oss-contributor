@@ -21,7 +21,7 @@ classifiers = [
     "Programming Language :: Python :: 3.12",
     "Topic :: Software Development :: Quality Assurance",
 ]
-dependencies = ["typer>=0.15,<1", "pydantic>=2.10,<3", "PyYAML>=6.0.2,<7"]
+dependencies = ["typer>=0.15,<1", "pydantic>=2.10,<3", "PyYAML>=6.0.2,<7", "packaging>=24"]
 
 [project.urls]
 Homepage = "https://github.com/Rainyyyyyyy111/autonomous-oss-contributor"

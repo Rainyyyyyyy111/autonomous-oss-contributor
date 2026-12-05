@@ -140,7 +140,9 @@ def permits_suite(issue: Issue, files: dict[str, str]) -> bool:
     for path, text in files.items():
         if README.fullmatch(path):
             for line in text.splitlines():
-                if restricts_automated_contributions(line) or (
+                authorship = re.search(r"\b(?:AI|LLM|bots?|PRs?|submissions?|contribut\w*)\b"
+                                       r"|pull requests?|投稿|贡献|机器人|禁止.{0,30}自动", line, re.I)
+                if (authorship and restricts_automated_contributions(line)) or (
                     AUTOMATION.search(line) and re.search(r"\b(?:contributions?|pull requests?)\b", line, re.I)
                     and not INVITATION.fullmatch(line.strip())
                 ):
@@ -171,6 +173,11 @@ def recognized_suite(issue: Issue, files: dict[str, str]) -> tuple[AdmittedRepos
     if len(matches) != 1:
         return None
     argv, result = matches[0]
+    if argv[0][0] == "cmake":
+        cmake = files.get("CMakeLists.txt", "")
+        flags = [f"-D{option}=ON" for option in ("BUILD_TESTS", "BUILD_TESTING", "USE_SYSTEM_GTEST")
+                 if re.search(rf"(?im)^\s*option\(\s*{option}\s", cmake)]
+        argv = [[*argv[0], *flags], [*argv[1], "--parallel", "2"], *argv[2:]]
     return AdmittedRepository(
         name=issue.repo, install=[], tests=argv,
         policy_digest=hashlib.sha256(issue.policy.encode()).hexdigest(),
