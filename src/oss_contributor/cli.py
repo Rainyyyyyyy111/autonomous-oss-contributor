@@ -101,8 +101,10 @@ def doctor(
             checks["codex_protocol"] = {"ok": False, "detail": str(exc)}
     checks["allowlist"] = {
         "ok": True,
-        "count": len(cfg.repositories),
-        "detail": "empty means no contributions will be published",
+        "count": len(cfg.active_repositories()),
+        "auto_admit": cfg.discovery.auto_admit,
+        "detail": "configured entries; automatic admissions are recorded in local state"
+        if cfg.discovery.auto_admit else "empty means no contributions will be published",
     }
     emit(checks)
     if any(not item["ok"] for item in checks.values()):
@@ -250,7 +252,7 @@ def prepare_environments(config: ConfigOption = None, build_runner: bool = typer
             if build_runner:
                 DockerSandbox.build()
             manager = Environments(store)
-            repositories = {repo.image: repo for repo in store.config.repositories}
+            repositories = {repo.image: repo for repo in store.config.active_repositories()}
             reports = [manager.prepare(repo, refresh=True) for repo in repositories.values()]
             emit({"environments": reports,
                   "notice": "Only runner images are prepared. Target dependencies install fresh per validation."})
@@ -601,7 +603,7 @@ def desktop_setup(config: ConfigOption = None):
         scope = Desktop(Engine(cfg, store)).scope()
     finally:
         store.close()
-    emit({"config": str((config or config_path()).resolve()), "allowlisted_repositories": len(cfg.repositories),
+    emit({"config": str((config or config_path()).resolve()), "allowlisted_repositories": len(cfg.active_repositories()),
           "scope": scope, "heartbeat_minutes": 10, "prompt": heartbeat_prompt(config or config_path(), scope),
           "required_app_tools": ["list_projects", "create_thread", "wait_threads", "list_threads", "automation_update"]})
 

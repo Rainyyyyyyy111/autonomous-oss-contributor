@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Add opt-in repository admission after issue screening and an offline baseline. See [Workflow v0.30](docs/workflows/v0.30/README.md).
+
 - Support bounded functional repairs in C, C++ and Rust, with a pinned native regression and offline compiler verification in both schedulers. See [Workflow v0.29](docs/workflows/v0.29/README.md).
 
 - Run checkout and uv setup on Node.js 24 across all CI jobs. See [CHG-20261204-005](docs/workflows/changes/2026-12-04-005-actions-runtime.md).

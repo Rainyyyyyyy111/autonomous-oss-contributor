@@ -218,7 +218,7 @@ class Desktop:
             reason = "GitHub server-requested backoff"
         elif allowed is not None:
             reason = "fixed PR monitor; new issue discovery disabled"
-        elif not self.config.repositories:
+        elif not self.config.repositories and not self.config.discovery.auto_admit:
             reason = "empty allowlist"
         elif usage["publications"] >= limits.prs_per_day:
             reason = "daily publication budget exhausted"
@@ -984,7 +984,7 @@ class Desktop:
                         return self.job_result(job)
             if monitor_only or self.scoped_ids() is not None:
                 return self.result(reason="existing PRs observed; discovery disabled for this run")
-            if not self.config.repositories:
+            if not self.config.repositories and not self.config.discovery.auto_admit:
                 return self.result(reason="empty allowlist; configure authorized repositories once")
             if self.store.usage()["publications"] >= self.config.limits.prs_per_day:
                 return self.result(
@@ -992,10 +992,7 @@ class Desktop:
                 )
             if self.engine.daily_open_limit_reached(self.engine.active()):
                 return self.result(reason="global open PR limit reached")
-            if task_id is None and (
-                now - float(self.store.meta("last_discovery", "0"))
-                >= self.config.discovery.interval_seconds
-            ):
+            if task_id is None and self.engine.discovery_due(now):
                 self.engine.discover()
             for task in self.engine.selector.queue(persist=True):
                 if (task_id is not None and task["id"] != task_id) or not task["selection"]["ready"]:

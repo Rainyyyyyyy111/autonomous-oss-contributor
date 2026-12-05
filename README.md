@@ -95,9 +95,12 @@ Log in to GitHub once with `gh auth login` and use the existing Codex App login.
 uv run oss-contributor discover
 ```
 
+For cloud discovery, set `discovery.auto_admit = true` to admit a searched repository after an eligible issue and a successful offline baseline. The default is false. The controller stores admissions in the configured SQLite state directory. See [Workflow v0.30](docs/workflows/v0.30/README.md) for supported suites and policy checks.
+
+
 ## Authorize one test repository
 
-Start with a repository you control. Read its contribution policy and configure its actual installation, test and lint/type commands. An entry authorizes publication to that upstream; discovered repositories are never added automatically.
+Start with a repository you control. Read its contribution policy and configure its actual installation, test and lint/type commands. An entry authorizes publication to that upstream; automatic admission requires the opt-in discovery policy.
 
 ```toml
 [[repositories]]

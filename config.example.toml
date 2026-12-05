@@ -51,6 +51,7 @@ ttl_days = 90
 max_context_records = 200
 
 [discovery]
+auto_admit = false
 min_stars = 500
 pushed_days = 30
 max_repositories = 50

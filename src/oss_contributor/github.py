@@ -348,6 +348,8 @@ class GitHub:
             "search/issues?"
             + urlencode({"q": f"repo:{repo} is:pr is:open {number} in:body", "per_page": 100})
         )
+        if linked.get("incomplete_results") or linked.get("total_count", 0) > len(linked["items"]):
+            conflicts.append("open pull request search is incomplete")
         for pr in linked["items"]:
             if re.search(rf"(?:#|/issues/){number}\b", pr.get("body", "")):
                 conflicts.append(f"open PR references issue: {pr['html_url']}")

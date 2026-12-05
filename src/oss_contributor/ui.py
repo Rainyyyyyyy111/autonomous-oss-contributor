@@ -35,6 +35,7 @@ class ReadOnlyStore(Store):
         self.db.row_factory = sqlite3.Row
         self.db.execute("PRAGMA query_only=ON")
         self.db.execute("BEGIN")
+        self.load_admissions()
 
 
 def task_view(task: dict) -> dict:
@@ -106,7 +107,8 @@ class LocalUI:
             store = ReadOnlyStore(cfg)
             try:
                 visible = store.visible_task_ids()
-                result.update(state_exists=True, paused=bool(store.meta("paused")),
+                result.update(repositories=[r.name for r in cfg.active_repositories()],
+                              state_exists=True, paused=bool(store.meta("paused")),
                               pause_reason=store.meta("paused") or "", usage=store.usage(),
                               scope=json.loads(store.meta("desktop_scope", '{"mode":"autopilot","targets":[]}')),
                               tasks=[task_view(t) for t in store.tasks() if t["id"] in visible],
