@@ -37,3 +37,24 @@ def test_wheels_use_project_test_declarations_and_preserve_versions():
 def test_non_registry_or_dynamic_installation_is_deferred(files):
     with pytest.raises(EnvironmentFailure, match="project-specific"):
         python_wheels(files)
+
+
+def test_only_the_configured_native_build_uses_the_longer_command_budget(monkeypatch):
+    import time
+
+    from oss_contributor.config import AdmittedRepository
+    from oss_contributor.models import CommandResult
+    from oss_contributor.sandbox import DockerSandbox
+
+    build = ["cmake", "--build", "/opt/venv/cmake-build", "--parallel", "2"]
+    box = DockerSandbox(AdmittedRepository(name="org/demo", tests=[build], policy_digest="p"), {},
+                        time.monotonic() + 1800)
+    limits = []
+    def capture(*args, timeout, **kwargs):
+        limits.append(timeout)
+        return CommandResult(argv=[], code=0)
+    monkeypatch.setattr(box, "docker", capture)
+    box.command(build)
+    box.command(build, timeout=30)
+    box.command(["cmake", "--build", "elsewhere"])
+    assert limits == [600, 30, 120]
