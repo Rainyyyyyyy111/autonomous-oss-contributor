@@ -1,6 +1,6 @@
 # Autonomous OSS Contributor
 
-[English](README.md) · [Workflow v0.29 与变更档案](docs/workflows/README.md) · [桌面自动调度](docs/desktop-workflow.md) · [架构](docs/architecture.md) · [验证范围](docs/validation.md)
+[English](README.md) · [Workflow v0.31 与变更档案](docs/workflows/README.md) · [桌面自动调度](docs/desktop-workflow.md) · [架构](docs/architecture.md) · [验证范围](docs/validation.md)
 
 **配置一次，让 Agent 自动发现、筛选、修复、验证并提交开源贡献，持续跟进 CI 和维护者反馈。** 正常流程不用你挑 Issue、转发提示词、运行测试或点提交。
 
@@ -70,7 +70,7 @@ uv run oss-contributor desktop install-skill
 
 ## 它会自动完成什么
 
-1. 每小时在五种支持语言中搜索公开、活跃的项目，共用一个候选总上限。默认只对配置白名单内的仓库扫描 Issue 和派工。开启 `discovery.auto_admit` 后，候选仓库也可通过资格检查和容器基线测试进入白名单。详见 [Workflow v0.30](docs/workflows/v0.30/README.md)。
+1. 每小时在五种支持语言中搜索公开、活跃的项目，共用一个候选总上限。默认只对配置白名单内的仓库扫描 Issue 和派工。开启 `discovery.auto_admit` 后，候选仓库也可通过资格检查和容器基线测试进入白名单。详见 [Workflow v0.31](docs/workflows/v0.31/README.md)。
 2. 筛选小型 Bug，检查复现、贡献政策、CLA、指派、认领和竞争 PR；证据不充分就跳过。
 3. 持久化任务与预算，为每次修复派发一个新的原生聊天；重启后接回原聊天，不盲目重复创建。
 4. 在 Docker 中建立通过的原始基线，证明新增回归在原代码因目标断言失败，再修复。

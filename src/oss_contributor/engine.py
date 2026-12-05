@@ -8,7 +8,7 @@ import xml.etree.ElementTree as ET
 from contextlib import nullcontext
 
 from .accounting import Accounting, finalization_reserve, provenance
-from .admission import documented_suite, tests_executed
+from .admission import documented_suite, permits_suite, recognized_suite, tests_executed
 from .codex import Codex
 from .config import AdmittedRepository, Config, RegressionPlacement, Repository, TestExpectationEdit
 from .errors import Cancelled, ValidationFailure, classify_error, publication_recoverable
@@ -223,7 +223,8 @@ class Engine:
     def admit_candidates(self, candidates):
         if json.loads(self.store.meta("desktop_scope", '{"mode":"autopilot"}'))["mode"] != "autopilot":
             return
-        names = [row["fullName"].lower() for row in candidates]
+        descriptions = {row["fullName"].lower(): row.get("description") or "" for row in candidates}
+        names = list(descriptions)
         cursor = self.store.meta("admission_cursor")
         if cursor in names:
             cut = names.index(cursor) + 1
@@ -234,47 +235,60 @@ class Engine:
             self.ensure_unpaused()
             # A throttled or interrupted pass gives later candidates a turn.
             self.store.set_meta("admission_cursor", name)
+            counts = {"issues_found": 0, "triage_ready": 0, "suite_recognized": 0,
+                      "issue_eligible": 0, "baseline_started": 0}
             try:
-                self.admit_candidate(name)
+                outcome = ("outside ordinary repair scope" if security_repair_text(descriptions[name])
+                           else self.admit_candidate(name, counts))
             except ContributorError as exc:
                 if classify_error(exc).action in {"pause", "wait", "stop"} or isinstance(exc, Cancelled):
                     raise
                 self.store.event(None, "admission_deferred", {"repo": name, "reason": str(exc)[:300]})
+                outcome = "evidence or runtime unavailable"
+            self.store.event(None, "admission_checked", {"repo": name, "outcome": outcome, **counts})
 
-    def admit_candidate(self, name: str):
-        for evidence in self.github.issue_candidates(
+    def admit_candidate(self, name: str, counts: dict[str, int]) -> str:
+        rows = self.github.issue_candidates(
             name, self.config.discovery.issues_per_repo, self.config.discovery.include_unlabelled,
-        ):
+        )
+        counts["issues_found"] = len(rows)
+        ready = [row for row in rows if row.get("created_at") and self.selector.evaluate(
+            {"repo": name, "issue": row["number"], "data": {"discovery": row}}
+        )["ready"]]
+        counts["triage_ready"] = len(ready)
+        for evidence in ready:
             number = evidence["number"]
-            task = {"repo": name, "issue": number, "data": {"discovery": evidence}}
-            if not evidence.get("created_at") or not self.selector.evaluate(task)["ready"]:
-                continue
             issue = self.github.issue(name, number)
-            if issue.repo.lower() != name or issue.number != number:
+            if issue.repo.lower() != name or issue.number != number or not issue.default_sha:
                 continue
-            suite = documented_suite(issue)
+            files = self.github.test_files(name, issue.default_sha)
+            suite = recognized_suite(issue, files)
             if not suite:
-                if issue.default_sha:
-                    return  # Every issue reads the same default-branch contribution policy.
-                continue
+                return "no unambiguous suite"
+            counts["suite_recognized"] = 1
+            if not permits_suite(issue, files):
+                return "automation policy unresolved"
             profile, result_pattern = suite
             try:
                 _, sha = self.repair_base(issue, profile)
             except PublicationConflict:
                 continue
+            counts["issue_eligible"] += 1
             base = self.github.snapshot(name, sha)
             report = ValidationReport(base_sha=sha)
             try:
                 with self.sandbox(profile, base, time.monotonic() + self.config.limits.task_seconds) as box:
+                    counts["baseline_started"] += 1
                     self.baseline(box, profile, report)
             except ValidationFailure:
-                break
+                return "baseline failed"
             if not tests_executed(report.commands[-1], result_pattern):
-                break
+                return "no passing tests observed"
             self.ensure_unpaused()
             self.store.admit(profile, issue, evidence, sha)
             self.store.event(None, "repository_admitted", {"repo": name, "issue": number, "base_sha": sha})
-            break
+            return "admitted"
+        return "no eligible issue" if ready else "no triage-ready issue"
 
     def model(self, schema, prompt, sandbox, deadline, writable=False):
         if self.store.meta("paused"):
@@ -492,6 +506,12 @@ class Engine:
                 raise PublicationConflict(reason)
             if (requested_branch(issue) or branch) != branch:
                 raise PublicationConflict("policy on the target branch requests another branch")
+        if isinstance(repo, AdmittedRepository):
+            files = self.github.test_files(repo.name, sha)
+            suite = documented_suite(issue, files)
+            if not suite or suite[0].tests != repo.tests:
+                self.store.revoke_admission(repo)
+                raise PublicationConflict("project test suite changed since automatic admission")
         return branch, sha
 
     def process(self, task: dict, revision_events: list | None = None):

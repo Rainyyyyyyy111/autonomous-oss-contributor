@@ -147,6 +147,9 @@ class FakeGitHub:
     def base(self, repo, branch=None):
         return branch or "main", self.sha
 
+    def test_files(self, repo, sha):
+        return dict(self.files)
+
     def contribution_files(self, repo, ref):
         return "", ""
 

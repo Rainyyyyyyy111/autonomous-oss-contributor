@@ -14,6 +14,7 @@ from typing import Any
 from urllib.parse import parse_qs, quote, urlencode, urlparse
 from zoneinfo import ZoneInfo
 
+from .admission import PROJECT_FILES, README
 from .config import Discovery, ReviewByMerge
 from .errors import (
     AuthenticationBlocked,
@@ -41,6 +42,16 @@ ISSUE_QUERY = """query($owner:String!,$name:String!,$number:Int!){
  source{... on PullRequest{number title state url}}}}}}}}"""
 
 
+# A fixed read-only query lets the retry policy distinguish blob reads from mutations.
+BLOB_BATCH = 8
+BLOBS_QUERY = (
+    "query($owner:String!,$name:String!," + ",".join(f"$id{i}:GitObjectID!" for i in range(BLOB_BATCH))
+    + "){repository(owner:$owner,name:$name){" + " ".join(
+        f"b{i}:object(oid:$id{i}){{... on Blob{{oid isTruncated text}}}}" for i in range(BLOB_BATCH)
+    ) + "}}"
+)
+
+
 def _is_not_found(exc: ContributorError) -> bool:
     """Recognize HTTP 404 without misclassifying RateLimited(404) or typed failures."""
     if isinstance(exc, RemoteRejected):
@@ -51,6 +62,8 @@ def _is_not_found(exc: ContributorError) -> bool:
 class GitHub:
     def __init__(self, timezone: str = "Asia/Singapore"):
         self._login: str | None = None
+        self._test_files: dict[tuple[str, str], dict[str, str]] = {}
+        self._guides: dict[tuple[str, str], tuple[str, str]] = {}
         self.assignment_for: Callable[[str, int], str | None] = lambda repo, number: None
         self.timezone = timezone
         self.deadline: float | None = None
@@ -88,7 +101,7 @@ class GitHub:
     ) -> Any:
         safe = method == "GET" and endpoint != "graphql" or (
             method == "POST" and endpoint == "graphql" and data is not None
-            and data.get("query") == ISSUE_QUERY
+            and data.get("query") in (ISSUE_QUERY, BLOBS_QUERY)
         )
 
         def operation(deadline):
@@ -384,7 +397,56 @@ class GitHub:
             pr_template=template,
         )
 
+    def test_files(self, repo: str, sha: str) -> dict[str, str]:
+        """Read small root manifests, READMEs and GitHub workflows at a single commit."""
+        if not re.fullmatch(r"[a-f0-9]{40}", sha):
+            raise InvalidArguments("invalid test evidence SHA")
+
+        key = (repo, sha)
+        if key in self._test_files:
+            return self._test_files[key]
+
+        def tree(oid):
+            result = self.api(f"repos/{repo}/git/trees/{oid}")
+            if result.get("truncated"):
+                raise ContributorError("incomplete test evidence tree")
+            return {row["path"]: row for row in result["tree"]}
+
+        root = tree(sha)
+        selected = {path: row for path, row in root.items() if README.fullmatch(path) or path in PROJECT_FILES}
+        if root.get(".github", {}).get("type") == "tree":
+            workflows = tree(root[".github"]["sha"]).get("workflows", {})
+            if workflows.get("type") == "tree":
+                for path, row in tree(workflows["sha"]).items():
+                    if path.lower().endswith((".yml", ".yaml")):
+                        selected[f".github/workflows/{path}"] = row
+        entries = [(path, row) for path, row in selected.items() if row.get("mode") in {"100644", "100755"}]
+        if len(entries) > 128 or sum(row["size"] for _, row in entries) > 2_000_000:
+            raise ContributorError("project test evidence exceeds size bound")
+        result = {}
+        owner, name = repo.split("/")
+        for start in range(0, len(entries), BLOB_BATCH):
+            batch = entries[start:start + BLOB_BATCH]
+            if any(row["size"] > 300_000 for _, row in batch):
+                raise ContributorError("project test evidence file exceeds size bound")
+            ids = [row["sha"] for _, row in batch]
+            variables = {"owner": owner, "name": name,
+                         **{f"id{i}": ids[i] if i < len(ids) else "0" * 40 for i in range(BLOB_BATCH)}}
+            payload = self.api("graphql", method="POST", data={"query": BLOBS_QUERY, "variables": variables})
+            if payload.get("errors") or not (objects := (payload.get("data") or {}).get("repository")):
+                raise ContributorError("could not read pinned project test evidence")
+            for i, (path, row) in enumerate(batch):
+                blob = objects.get(f"b{i}") or {}
+                if blob.get("oid") != row["sha"] or blob.get("isTruncated") or not isinstance(blob.get("text"), str):
+                    raise ContributorError("incomplete project test evidence file")
+                result[path] = blob["text"]
+        self._test_files = {key: result}
+        return result
+
     def contribution_files(self, repo: str, ref: str) -> tuple[str, str]:
+        key = (repo, ref)
+        if key in self._guides:
+            return self._guides[key]
         policy_parts = []
         for path in (
             "CONTRIBUTING.md",
@@ -407,7 +469,10 @@ class GitHub:
             template = self.optional_file(repo, path, ref)
             if template:
                 break
-        return "\n".join(policy_parts), template
+        guides = ("\n".join(policy_parts), template)
+        if re.fullmatch(r"[a-f0-9]{40}", ref):
+            self._guides = {key: guides}
+        return guides
 
     def base(self, repo: str, branch: str | None = None) -> tuple[str, str]:
         if branch is None:

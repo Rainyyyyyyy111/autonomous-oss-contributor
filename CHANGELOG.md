@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+- Discover offline test commands in pinned READMEs, project manifests and GitHub Actions workflows, and record which admission checks each candidate reached. See [Workflow v0.31](docs/workflows/v0.31/README.md).
+
 - Add opt-in repository admission after issue screening and an offline baseline. See [Workflow v0.30](docs/workflows/v0.30/README.md).
 
 - Support bounded functional repairs in C, C++ and Rust, with a pinned native regression and offline compiler verification in both schedulers. See [Workflow v0.29](docs/workflows/v0.29/README.md).
