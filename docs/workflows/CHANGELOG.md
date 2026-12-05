@@ -4,6 +4,9 @@
 
 | ID | 日期（新加坡） | 流程版本 | 类型 | 变化 | 详细记录 |
 | --- | --- | --- | --- | --- | --- |
+| CHG-20261205-003 | 2026-12-05 | v0.31 → v0.32 | feature / fix | 在离线验证前准备声明的依赖，修正 README 条款误判 | [依赖镜像](changes/2026-12-05-003-dependency-images.md) |
+| CHG-20261205-002 | 2026-12-05 | v0.30 → v0.31 | feature / test | 从 README、项目配置与 CI 识别测试命令并记录准入结果 | [测试证据](changes/2026-12-05-002-project-test-evidence.md) |
+| CHG-20261205-001 | 2026-12-05 | v0.29 → v0.30 | feature | 云端候选仓库自动准入 | [自动准入](changes/2026-12-05-001-cloud-admission.md) |
 | CHG-20261204-006 | 2026-12-04 | v0.28 → v0.29 | feature / policy / test | C、C++、Rust 功能修复、离线断言比较和完整项目检查 | [原生语言修复](changes/2026-12-04-006-native-project-repairs.md) |
 | CHG-20261204-005 | 2026-12-04 | 沿用 v0.28 | ci | CI 的 checkout 和 setup-uv 使用 Node.js 24 | [Actions 运行时](changes/2026-12-04-005-actions-runtime.md) |
 | CHG-20261204-004 | 2026-12-04 | 沿用 v0.28 | performance / test | 一次 SQLite 查询读取有序任务列表 | [任务列表读取](changes/2026-12-04-004-task-reads.md) |

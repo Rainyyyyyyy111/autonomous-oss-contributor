@@ -30,7 +30,7 @@ from .errors import (
     ProtocolFailure,
     classify_error,
 )
-from .process import ContributorError, QuotaExhausted, run_command, terminate_process_group
+from .process import ContributorError, QuotaExhausted, run_bytes, terminate_process_group
 from .retries import retry_read
 from .tool_guard import ExecutionLimitExceeded, ToolGuard
 
@@ -246,10 +246,11 @@ class Codex:
             self.tool_check = previous_check
 
     def version_check(self):
-        result = run_command(["codex", "--version"], check=True)
-        if result.output.strip() != f"codex-cli {self.config.codex_version}":
+        code, output, _ = run_bytes(["codex", "--version"], merge_stderr=False)
+        version = output.decode("utf-8", "replace").strip()
+        if code or version != f"codex-cli {self.config.codex_version}":
             raise EnvironmentFailure(
-                f"Codex version must be pinned to {self.config.codex_version}; found {result.output.strip()}"
+                f"Codex version must be pinned to {self.config.codex_version}; found {version}"
             )
 
     def _session(self, deadline: float, callback=None):

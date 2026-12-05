@@ -20,7 +20,7 @@ In Codex App, start the installed skill:
 
 If the App hasn't discovered the new skill, reload its skill/session context. `desktop setup --config PATH` provides a portable startup prompt and the required tool names. The skill uses the App automation tool to schedule a 10-minute heartbeat in the coordinating chat, reusing an existing matching automation. Discovery remains hourly by default. Installation does not silently start a scheduler or broaden an existing fixed-PR monitor. A full start explicitly binds `desktop scope --autopilot`; a fixed follow-up binds `desktop scope --monitor --task-id ID ...` once. Repository/issue/PR identities are persisted and enforced on recovery, publication, notifications and chat operations, even without a monitor flag.
 
-A default empty allowlist authorizes no publication. The initial policy/configuration step is an operator decision; it does not repeat for every issue. Discovered repositories are candidates, not permission.
+A default empty allowlist authorizes no publication. The initial policy/configuration step is an operator decision; it does not repeat for every issue. With `discovery.auto_admit`, the controller can admit candidates after screening and verifying a baseline as described in [Workflow v0.30](workflows/v0.30/README.md).
 
 ## Durable cycle
 

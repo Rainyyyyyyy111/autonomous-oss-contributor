@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import os
 import re
 import tempfile
@@ -8,7 +9,7 @@ from importlib.resources import files
 from pathlib import Path
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from pydantic import Field, field_validator, model_serializer, model_validator
+from pydantic import Field, PrivateAttr, field_validator, model_serializer, model_validator
 
 from .accounting import MeteringPolicy
 from .models import StrictModel
@@ -52,6 +53,7 @@ class Limits(StrictModel):
 
 
 class Discovery(StrictModel):
+    auto_admit: bool = False
     min_stars: int = Field(500, ge=0)
     pushed_days: int = Field(30, ge=1)
     max_repositories: int = Field(50, ge=1, le=100)
@@ -116,6 +118,15 @@ class Repository(StrictModel):
         return value
 
 
+class AdmittedRepository(Repository):
+    """A successful baseline and a repository policy observed by the controller."""
+
+    policy_digest: str
+
+    def policy_matches(self, text: str) -> bool:
+        return self.policy_digest == hashlib.sha256(text.encode()).hexdigest()
+
+
 class AssignedIssue(StrictModel):
     repository: str
     number: int = Field(ge=1)
@@ -169,6 +180,7 @@ class ReviewByMerge(StrictModel):
 
 
 class Config(StrictModel):
+    _admitted: dict[str, AdmittedRepository] = PrivateAttr(default_factory=dict)
     state_dir: Path = Field(default_factory=default_home)
     timezone: str = "Asia/Singapore"
     pypi_host_proxy_port: int | None = Field(None, strict=True, ge=1, le=65535)
@@ -227,7 +239,14 @@ class Config(StrictModel):
         return value
 
     def repository(self, name: str) -> Repository | None:
-        return next((r for r in self.repositories if r.name.lower() == name.lower()), None)
+        explicit = next((r for r in self.repositories if r.name.lower() == name.lower()), None)
+        return explicit or (self._admitted.get(name.lower()) if self.discovery.auto_admit else None)
+
+    def active_repositories(self) -> list[Repository]:
+        if not self.discovery.auto_admit:
+            return list(self.repositories)
+        explicit = {r.name.lower() for r in self.repositories}
+        return self.repositories + [r for key, r in self._admitted.items() if key not in explicit]
 
 
 TEMPLATE = files(__package__).joinpath("resources", "config.example.toml").read_text(encoding="utf-8")

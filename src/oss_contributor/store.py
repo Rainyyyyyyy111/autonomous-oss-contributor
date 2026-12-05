@@ -10,7 +10,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from .config import Config
+from .config import AdmittedRepository, Config
 from .models import Issue
 from .process import ContributorError
 
@@ -87,6 +87,7 @@ class Store:
           CREATE INDEX IF NOT EXISTS idx_model_calls_task ON model_calls(task);
           CREATE INDEX IF NOT EXISTS idx_memory_audit_task ON memory_audit(task);
         """)
+        self.load_admissions()
         # Pin legacy expiry once, only inside the current visible scope. Conditional
         # updates avoid replacing a concurrently refreshed record with our snapshot.
         legacy_rows = self.db.execute(
@@ -106,6 +107,32 @@ class Store:
                             "UPDATE feedback_memory SET data=? WHERE task=? AND event=? AND data=?",
                             (json.dumps(data), row["task"], row["event"], row["data"]),
                         )
+
+    def load_admissions(self):
+        self.config._admitted.clear()
+        if self.config.discovery.auto_admit:
+            for row in self.db.execute("SELECT value FROM meta WHERE key GLOB 'admission:*'"):
+                profile = AdmittedRepository.model_validate_json(row[0])
+                self.config._admitted[profile.name.lower()] = profile
+
+    def admit(self, profile: AdmittedRepository, issue: Issue, evidence: dict, sha: str):
+        name = profile.name.lower()
+        with self.db:
+            self.db.execute("INSERT OR REPLACE INTO meta VALUES(?,?)",
+                            ("admission:" + name, profile.model_dump_json()))
+            self.db.execute(
+                "INSERT OR IGNORE INTO tasks(repo,issue,status,data,updated) VALUES(?,?,?,?,?)",
+                (name, issue.number, "queued", json.dumps({"issue": issue.model_dump(),
+                 "discovery": evidence, "admission_base_sha": sha}), time.time()),
+            )
+        self.config._admitted[name] = profile
+
+    def revoke_admission(self, profile: AdmittedRepository):
+        name = profile.name.lower()
+        with self.db:
+            self.db.execute("DELETE FROM meta WHERE key=? AND value=?",
+                            ("admission:" + name, profile.model_dump_json()))
+        self.config._admitted.pop(name, None)
 
     def __enter__(self) -> Store:
         return self

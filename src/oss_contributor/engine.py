@@ -8,8 +8,9 @@ import xml.etree.ElementTree as ET
 from contextlib import nullcontext
 
 from .accounting import Accounting, finalization_reserve, provenance
+from .admission import documented_suite, permits_suite, recognized_suite, tests_executed
 from .codex import Codex
-from .config import Config, RegressionPlacement, Repository, TestExpectationEdit
+from .config import AdmittedRepository, Config, RegressionPlacement, Repository, TestExpectationEdit
 from .errors import Cancelled, ValidationFailure, classify_error, publication_recoverable
 from .github import GitHub
 from .javascript import NODE_REPORTER, check_javascript_report, javascript_regression_argv
@@ -167,8 +168,12 @@ class Engine:
         else:
             self.sandbox = sandbox_factory
 
+    def discovery_due(self, now: float) -> bool:
+        last = "last_admission_scan" if self.config.discovery.auto_admit else "last_discovery"
+        return now - float(self.store.meta(last, "0")) >= self.config.discovery.interval_seconds
+
     def discover(self, repository: str | None = None):
-        repos = self.config.repositories
+        repos = self.config.active_repositories()
         if repository is not None:
             target = self.config.repository(repository)
             if target is None:
@@ -177,7 +182,6 @@ class Engine:
         candidates = self.github.discover(self.config.discovery) if repository is None else []
         for raw in candidates:
             self.store.candidate(raw["fullName"].lower(), raw)
-        # Search is a source of candidates, never authorization.
         for repo in repos:
             self.store.candidate(repo.name.lower(), {"allowlisted": True})
             for evidence in self.github.issue_candidates(
@@ -206,12 +210,85 @@ class Engine:
                 self.store.discovery_evidence(task_id, evidence)
         if repository is None:
             self.store.set_meta("last_discovery", str(time.time()))
+            if self.config.discovery.auto_admit:
+                self.store.set_meta("last_admission_scan", str(time.time()))
+                self.admit_candidates(candidates)
         self.store.event(
             None,
             "discovery",
-            {"candidates": len(candidates), "allowlisted": len(self.config.repositories)},
+            {"candidates": len(candidates), "allowlisted": len(self.config.active_repositories())},
         )
         return candidates
+
+    def admit_candidates(self, candidates):
+        if json.loads(self.store.meta("desktop_scope", '{"mode":"autopilot"}'))["mode"] != "autopilot":
+            return
+        descriptions = {row["fullName"].lower(): row.get("description") or "" for row in candidates}
+        names = list(descriptions)
+        cursor = self.store.meta("admission_cursor")
+        if cursor in names:
+            cut = names.index(cursor) + 1
+            names = names[cut:] + names[:cut]
+        for name in names:
+            if self.config.repository(name):
+                continue
+            self.ensure_unpaused()
+            # A throttled or interrupted pass gives later candidates a turn.
+            self.store.set_meta("admission_cursor", name)
+            counts = {"issues_found": 0, "triage_ready": 0, "suite_recognized": 0,
+                      "issue_eligible": 0, "baseline_started": 0}
+            try:
+                outcome = ("outside ordinary repair scope" if security_repair_text(descriptions[name])
+                           else self.admit_candidate(name, counts))
+            except ContributorError as exc:
+                if classify_error(exc).action in {"pause", "wait", "stop"} or isinstance(exc, Cancelled):
+                    raise
+                self.store.event(None, "admission_deferred", {"repo": name, "reason": str(exc)[:300]})
+                outcome = "evidence or runtime unavailable"
+            self.store.event(None, "admission_checked", {"repo": name, "outcome": outcome, **counts})
+
+    def admit_candidate(self, name: str, counts: dict[str, int]) -> str:
+        rows = self.github.issue_candidates(
+            name, self.config.discovery.issues_per_repo, self.config.discovery.include_unlabelled,
+        )
+        counts["issues_found"] = len(rows)
+        ready = [row for row in rows if row.get("created_at") and self.selector.evaluate(
+            {"repo": name, "issue": row["number"], "data": {"discovery": row}}
+        )["ready"]]
+        counts["triage_ready"] = len(ready)
+        for evidence in ready:
+            number = evidence["number"]
+            issue = self.github.issue(name, number)
+            if issue.repo.lower() != name or issue.number != number or not issue.default_sha:
+                continue
+            files = self.github.test_files(name, issue.default_sha)
+            suite = recognized_suite(issue, files)
+            if not suite:
+                return "no unambiguous suite"
+            counts["suite_recognized"] = 1
+            if not permits_suite(issue, files):
+                return "automation policy unresolved"
+            profile, result_pattern = suite
+            try:
+                _, sha = self.repair_base(issue, profile)
+            except PublicationConflict:
+                continue
+            counts["issue_eligible"] += 1
+            base = self.github.snapshot(name, sha)
+            report = ValidationReport(base_sha=sha)
+            try:
+                with self.sandbox(profile, base, time.monotonic() + self.config.limits.task_seconds) as box:
+                    counts["baseline_started"] += 1
+                    self.baseline(box, profile, report)
+            except ValidationFailure:
+                return "baseline failed"
+            if not tests_executed(report.commands[-1], result_pattern):
+                return "no passing tests observed"
+            self.ensure_unpaused()
+            self.store.admit(profile, issue, evidence, sha)
+            self.store.event(None, "repository_admitted", {"repo": name, "issue": number, "base_sha": sha})
+            return "admitted"
+        return "no eligible issue" if ready else "no triage-ready issue"
 
     def model(self, schema, prompt, sandbox, deadline, writable=False):
         if self.store.meta("paused"):
@@ -405,6 +482,8 @@ class Engine:
 
     def repair_base(self, issue: Issue, repo: Repository, *, expected: str | None = None,
                     new_issue: bool = True) -> tuple[str, str]:
+        if isinstance(repo, AdmittedRepository) and not repo.policy_matches(issue.policy):
+            self.store.revoke_admission(repo)
         reason = eligibility(issue, repo) or maintainer_reason(issue)
         if not reason and new_issue:
             reason = scope_reason(issue)
@@ -420,12 +499,19 @@ class Engine:
         if issue.default_sha and (branch != issue.default_branch or sha != issue.default_sha):
             # Apply both sets of policy restrictions; use the chosen target's template.
             policy, issue.pr_template = self.github.contribution_files(repo.name, sha)
-            issue.policy = "\n".join((issue.policy, policy))
+            if policy != issue.policy:
+                issue.policy = "\n".join((issue.policy, policy))
             reason = eligibility(issue, repo)
             if reason:
                 raise PublicationConflict(reason)
             if (requested_branch(issue) or branch) != branch:
                 raise PublicationConflict("policy on the target branch requests another branch")
+        if isinstance(repo, AdmittedRepository):
+            files = self.github.test_files(repo.name, sha)
+            suite = documented_suite(issue, files)
+            if not suite or suite[0].tests != repo.tests:
+                self.store.revoke_admission(repo)
+                raise PublicationConflict("project test suite changed since automatic admission")
         return branch, sha
 
     def process(self, task: dict, revision_events: list | None = None):
@@ -1069,7 +1155,7 @@ class Engine:
         if self.store.desktop_jobs():
             return
         try:
-            if self.cleanup_needed and self.config.repositories:
+            if self.cleanup_needed and (self.config.repositories or self.config.discovery.auto_admit):
                 DockerSandbox.cleanup_owner(self.owner)
                 self.cleanup_needed = False
             if time.time() < float(self.store.meta("github_retry_after", "0")):
@@ -1081,10 +1167,7 @@ class Engine:
                 >= self.config.discovery.watch_seconds
             ):
                 self.watch()
-            if (
-                now - float(self.store.meta("last_discovery", "0"))
-                >= self.config.discovery.interval_seconds
-            ):
+            if self.discovery_due(now):
                 self.discover()
             for task in self.selector.queue(persist=True):
                 if not task["selection"]["ready"]:

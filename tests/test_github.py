@@ -439,3 +439,28 @@ def test_pr_state_ci_log_fetch_respects_deadline_and_before_read(monkeypatch):
     assert len(before_read_calls) == 1
     assert seen_timeout and 0 < seen_timeout[0] <= 12
     assert state.events and state.events[0].kind == "ci"
+
+
+def test_test_files_reads_regular_blobs_by_oid_and_caches_only_complete_results(monkeypatch):
+    client = GitHub()
+    commit, blob = "a" * 40, "b" * 40
+    calls = []
+    truncated = True
+
+    def api(endpoint, **kwargs):
+        calls.append(endpoint)
+        if endpoint == f"repos/o/r/git/trees/{commit}":
+            return {"tree": [
+                {"path": "README.md", "mode": "100644", "sha": blob, "size": 6},
+                {"path": "package.json", "mode": "120000", "sha": "c" * 40, "size": 4},
+            ]}
+        assert endpoint == "graphql" and kwargs["data"]["variables"]["id0"] == blob
+        return {"data": {"repository": {"b0": {"oid": blob, "isTruncated": truncated, "text": "pytest"}}}}
+
+    monkeypatch.setattr(client, "api", api)
+    with pytest.raises(ContributorError, match="incomplete"):
+        client.test_files("o/r", commit)
+    truncated = False
+    assert client.test_files("o/r", commit) == {"README.md": "pytest"}
+    assert client.test_files("o/r", commit) == {"README.md": "pytest"}
+    assert calls == [f"repos/o/r/git/trees/{commit}", "graphql"] * 2

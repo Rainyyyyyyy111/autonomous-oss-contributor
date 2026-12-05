@@ -1,6 +1,6 @@
 # Autonomous OSS Contributor
 
-[中文说明](README.zh-CN.md) · [Workflow v0.29 & change archive](docs/workflows/README.md) · [Architecture](docs/architecture.md) · [Desktop workflow](docs/desktop-workflow.md) · [Contributing](CONTRIBUTING.md)
+[中文说明](README.zh-CN.md) · [Workflow v0.32 & change archive](docs/workflows/README.md) · [Architecture](docs/architecture.md) · [Desktop workflow](docs/desktop-workflow.md) · [Contributing](CONTRIBUTING.md)
 
 Configure once. The agent selects bounded functional bugs in allowlisted Python, JavaScript, C, C++, and Rust projects, starts a fresh Codex chat for each repair, independently verifies patches in Docker, submits PRs, and follows CI and reviews within your budgets.
 
@@ -95,9 +95,12 @@ Log in to GitHub once with `gh auth login` and use the existing Codex App login.
 uv run oss-contributor discover
 ```
 
+For cloud discovery, set `discovery.auto_admit = true` to admit a searched repository after an eligible issue and a successful offline baseline. The default is false. The controller stores admissions in the configured SQLite state directory. See [Workflow v0.32](docs/workflows/v0.32/README.md) for supported suites and policy checks.
+
+
 ## Authorize one test repository
 
-Start with a repository you control. Read its contribution policy and configure its actual installation, test and lint/type commands. An entry authorizes publication to that upstream; discovered repositories are never added automatically.
+Start with a repository you control. Read its contribution policy and configure its actual installation, test and lint/type commands. An entry authorizes publication to that upstream; automatic admission requires the opt-in discovery policy.
 
 ```toml
 [[repositories]]

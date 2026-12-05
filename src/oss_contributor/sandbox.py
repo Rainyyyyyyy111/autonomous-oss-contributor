@@ -12,7 +12,8 @@ from contextlib import contextmanager
 from pathlib import Path
 from typing import Any
 
-from .config import Repository
+from .config import AdmittedRepository, Repository
+from .dependencies import BASE, dependency_image
 from .errors import (
     Cancelled,
     CommandTimeout,
@@ -35,6 +36,7 @@ from .safety import (
 
 RUNTIME = Path(__file__).parent / "runtime"
 COMMAND_TIMEOUT_SECONDS = 120
+NATIVE_BUILD_TIMEOUT_SECONDS = 600
 INSTALL_TIMEOUT_SECONDS = 600
 
 
@@ -111,6 +113,9 @@ class DockerSandbox:
 
     def __enter__(self):
         try:
+            image = self.repo.image
+            if isinstance(self.repo, AdmittedRepository) and image == BASE:
+                image = dependency_image(self.repo.tests, self.files, self.deadline)
             self.docker("volume", "create", "--label", "oss-contributor=true", self.volume)
             self.docker(
                 "volume", "create", "--label", "oss-contributor=true", self.volume + "-venv"
@@ -144,7 +149,7 @@ class DockerSandbox:
                 "/tmp:rw,nosuid,nodev,size=256m,mode=1777",
                 "--workdir",
                 "/work",
-                self.repo.image,
+                image,
                 "sleep",
                 str(max(1, int(self.remaining()))),
             )
@@ -275,7 +280,7 @@ class DockerSandbox:
         return results
 
     def command(
-        self, argv: list[str], installation: bool = False, *, timeout: float = COMMAND_TIMEOUT_SECONDS
+        self, argv: list[str], installation: bool = False, *, timeout: float | None = None
     ) -> CommandResult:
         if (
             not argv
@@ -284,6 +289,10 @@ class DockerSandbox:
             or any("\x00" in arg or len(arg) > 10_000 for arg in argv)
         ):
             raise InvalidArguments("invalid container command")
+        if timeout is None:
+            configured_build = (isinstance(self.repo, AdmittedRepository) and argv[:2] == ["cmake", "--build"]
+                                and argv in self.repo.tests)
+            timeout = NATIVE_BUILD_TIMEOUT_SECONDS if configured_build else COMMAND_TIMEOUT_SECONDS
         args = ["exec", "--workdir", "/work"]
         if installation:
             args += [

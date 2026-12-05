@@ -11,7 +11,7 @@ import tomllib
 from pathlib import PurePosixPath
 from posixpath import normpath
 
-from .config import Limits, RegressionPlacement, Repository, TestExpectationEdit
+from .config import AdmittedRepository, Limits, RegressionPlacement, Repository, TestExpectationEdit
 from .errors import PermissionDenied, ValidationFailure
 from .models import Issue
 from .native import check_native_regression
@@ -189,7 +189,10 @@ def eligibility(issue: Issue, repo: Repository) -> str | None:
         return "issue is no longer open"
     if issue.conflicts:
         return "; ".join(issue.conflicts)
-    if not repo.contribution_policy_reviewed:
+    if isinstance(repo, AdmittedRepository):
+        if not repo.policy_matches(issue.policy):
+            return "contribution policy changed since automatic admission"
+    elif not repo.contribution_policy_reviewed:
         return "repository contribution policy needs one-time local review"
     if reason := security_repair_reason(issue):
         return reason
